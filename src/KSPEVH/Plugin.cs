@@ -1,6 +1,7 @@
 using KSPEVH.History;
 using KSPEVH.Http;
 using KSPEVH.Mqtt;
+using KSPEVH.Portraits;
 using UnityEngine;
 
 namespace KSPEVH
@@ -58,6 +59,10 @@ namespace KSPEVH
         // consumers.
         private HistoryServer _server;
 
+        // Captures kerbal portraits from the Flight scene's portrait gallery
+        // and writes them to disk for the HTTP /portrait.png route.
+        private PortraitCapture _portraits;
+
         /// <summary>
         /// Awake runs once immediately after the MonoBehaviour is
         /// created, before any Start() calls. Right place to register
@@ -97,6 +102,18 @@ namespace KSPEVH
 
             _tracker = new EventTracker(_settings, _store, _bridge, _server);
             _tracker.RegisterHooks();
+
+            _portraits = new PortraitCapture(_settings, _store);
+        }
+
+        /// <summary>
+        /// Polled per frame by Unity. We use this to drive
+        /// <see cref="PortraitCapture"/>, which throttles itself internally —
+        /// real work happens at most once every few seconds.
+        /// </summary>
+        public void Update()
+        {
+            _portraits?.Tick(Time.deltaTime);
         }
 
         /// <summary>
@@ -110,6 +127,8 @@ namespace KSPEVH
         {
             _tracker?.UnregisterHooks();
             _tracker = null;
+
+            _portraits = null;
 
             _server?.Stop();
             _server = null;

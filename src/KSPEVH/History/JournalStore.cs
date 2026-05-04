@@ -466,6 +466,31 @@ namespace KSPEVH.History
             return File.Exists(path) ? File.ReadAllText(path) : null;
         }
 
+        /// <summary>Where a captured kerbal portrait PNG would live for this kerbal.
+        /// Returns the path even if the file doesn't exist yet — caller decides whether to serve a fallback.</summary>
+        public string GetKerbalPortraitPath(string name, string saveFolder = null)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            string dir = KerbalsDirOf(saveFolder ?? _currentSave);
+            if (dir == null) return null;
+            return Path.Combine(dir, "portraits", SafeFileName(name) + ".png");
+        }
+
+        /// <summary>Same as <see cref="GetKerbalPortraitPath"/> but also creates the parent
+        /// directory. Used by the portrait-capture writer.</summary>
+        public string EnsureKerbalPortraitDir(string saveFolder = null)
+        {
+            string dir = KerbalsDirOf(saveFolder ?? _currentSave);
+            if (dir == null) return null;
+            string portraits = Path.Combine(dir, "portraits");
+            try { Directory.CreateDirectory(portraits); } catch { }
+            return portraits;
+        }
+
+        /// <summary>Sanitised filename for the portrait of the given kerbal. Public so
+        /// PortraitCapture can build paths consistently without re-implementing SafeFileName.</summary>
+        public static string PortraitFileName(string name) => SafeFileName(name) + ".png";
+
         public string GetVesselEventsPath(string pid, string saveFolder = null)
         {
             if (string.IsNullOrEmpty(pid)) return null;

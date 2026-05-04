@@ -475,9 +475,73 @@ namespace KSPEVH.Http
                 return;
             }
 
+            if (sub == "portrait.png" || sub == "portrait")
+            {
+                ServeKerbalPortrait(ctx, name, saveFolder);
+                return;
+            }
+
             Reply(ctx, 404, "application/json",
                 $"{{\"error\":\"not_found\",\"path\":\"{JsonEscape(path)}\"}}");
         }
+
+        // --------------------------------------------------------------------
+        // Portrait serving — real captured PNG if cached, bundled fallback
+        // (WebRoot/img/no-portrait.svg) otherwise. Server-side fallback so the
+        // client <img> never fires onerror.
+        // --------------------------------------------------------------------
+
+        private void ServeKerbalPortrait(HttpListenerContext ctx, string name, string saveFolder)
+        {
+            string path = _store.GetKerbalPortraitPath(name, saveFolder);
+            if (path != null && File.Exists(path))
+            {
+                StreamFile(ctx, path, "image/png");
+                return;
+            }
+
+            string fallback = ResolveWebRootAsset("img", "no-portrait.svg");
+            if (fallback != null && File.Exists(fallback))
+            {
+                StreamFile(ctx, fallback, "image/svg+xml");
+                return;
+            }
+
+            // Last-resort builtin SVG so the route still returns something
+            // displayable even if the bundled asset is missing.
+            byte[] svg = Encoding.UTF8.GetBytes(BuiltinNoPortraitSvg);
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "image/svg+xml";
+            ctx.Response.ContentLength64 = svg.Length;
+            using (var os = ctx.Response.OutputStream) os.Write(svg, 0, svg.Length);
+        }
+
+        private static string ResolveWebRootAsset(params string[] segments)
+        {
+            string dllDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
+            string modDir = Path.GetDirectoryName(dllDir) ?? dllDir;
+            string root = Path.Combine(modDir, "WebRoot");
+            foreach (var seg in segments) root = Path.Combine(root, seg);
+            return root;
+        }
+
+        // Embedded fallback. Matches the prototype's NO_PHOTO_SVG so the
+        // missing-portrait look is consistent regardless of whether
+        // WebRoot/img/no-portrait.svg shipped.
+        private const string BuiltinNoPortraitSvg =
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>" +
+              "<defs>" +
+                "<pattern id='hatch' width='6' height='6' patternUnits='userSpaceOnUse'>" +
+                  "<path d='M-1,1 l2,-2 M0,6 l6,-6 M5,7 l2,-2' stroke='#1c2330' stroke-width='1'/>" +
+                "</pattern>" +
+              "</defs>" +
+              "<rect width='100' height='100' fill='#0a0e13'/>" +
+              "<rect width='100' height='100' fill='url(#hatch)'/>" +
+              "<circle cx='50' cy='38' r='15' fill='#1c2330'/>" +
+              "<path d='M 22 100 C 22 70, 78 70, 78 100 Z' fill='#1c2330'/>" +
+              "<text x='50' y='90' fill='#4a5564' font-family='monospace' " +
+                  "font-size='6' text-anchor='middle' letter-spacing='0.5'>NO IMAGE</text>" +
+            "</svg>";
 
         private static int? ParseBranch(HttpListenerContext ctx)
         {

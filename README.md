@@ -139,6 +139,7 @@ Two flavours, parallel to KSPBridge's pattern.
 | HTTP | `GET /save/<save>/kerbal/<name>/events?branch=N&limit=N` | — | Kerbal-side events. |
 | HTTP | `GET /save/<save>/kerbal/<name>/events.jsonl` | — | Raw JSONL. |
 | HTTP | `GET /save/<save>/kerbal/<name>/full?branch=N` | — | Server-side join: kerbal log + each served vessel's slice, UT-ordered. |
+| HTTP | `GET /save/<save>/kerbal/<name>/portrait.png` | — | Captured in-flight portrait, or bundled silhouette fallback. |
 | HTTP | `GET /stream` | — | Server-Sent Events live push of every recorded event. |
 
 The unprefixed routes (`/vessels.json`, `/kerbal/<name>`, etc.)
@@ -148,6 +149,23 @@ address any save on disk, current or not.
 Bulky reads go through HTTP; MQTT carries small notifications and
 retained per-entity summaries. Same split-of-roles KSPEVU uses for
 geometry (`.glb` over HTTP, `ready` notification over MQTT).
+
+## Kerbal portraits
+
+Whenever a kerbal appears in KSP's portrait gallery (bottom-right of the
+Flight scene during a crewed mission), the plugin captures the live
+RenderTexture, encodes it as PNG, and writes it to
+`data/saves/<save>/kerbals/portraits/<name>.png`. Capture is per-save —
+a "Jeb" in save A and a "Jeb" in save B keep their own files.
+
+`GET /save/<save>/kerbal/<name>/portrait.png` returns the captured PNG if
+present, otherwise a server-side fallback (`WebRoot/img/no-portrait.svg`,
+a kerbal-shaped silhouette with "NO IMAGE" caption). The route never
+404s — the client `<img>` always renders something.
+
+Coverage is "any kerbal you've flown with" — which is the same population
+that would show up on any career-style page. Recruited-but-unflown
+kerbals get the silhouette until their first mission.
 
 ## Mission-control test page
 
@@ -178,7 +196,9 @@ GameData/KSPEVH/data/
     │   │   └── <pid>.events.jsonl      append-only event log (all branches)
     │   └── kerbals/
     │       ├── <name>.json             snapshot — current state only
-    │       └── <name>.events.jsonl     career-only events (board/EVA/transfer/die/etc.)
+    │       ├── <name>.events.jsonl     career-only events (board/EVA/transfer/die/etc.)
+    │       └── portraits/
+    │           └── <name>.png          captured in-flight portrait (one per kerbal)
     ├── <other_save>/...
     └── _premigration/                  pre-save-aware data, if you upgraded from v0.1.x
 ```

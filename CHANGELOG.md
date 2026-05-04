@@ -4,6 +4,27 @@ All notable changes to KSPExternalVesselHistory are documented here.
 Format is loose [Keep a Changelog](https://keepachangelog.com/), versioning is
 [Semantic Versioning](https://semver.org/) keyed on the wire format and HTTP API.
 
+## [Unreleased]
+
+### Added
+- **Kerbal portrait capture.** When a kerbal appears in KSP's
+  `KerbalPortraitGallery` (bottom-right of the Flight scene during a
+  crewed mission), the plugin snapshots the RenderTexture and writes a
+  PNG to `data/saves/<save>/kerbals/portraits/<name>.png`. Per-save
+  cache. Polled every ~3 seconds; captures only kerbals not already
+  cached.
+- New HTTP route `GET /save/<save>/kerbal/<name>/portrait.png` (also
+  unprefixed alias `/kerbal/<name>/portrait.png`). Serves the captured
+  PNG if present, otherwise the bundled silhouette fallback at
+  `WebRoot/img/no-portrait.svg` with `image/svg+xml` content type. The
+  route never 404s, so `<img>` tags pointing at it always render.
+- Bundled `WebRoot/img/no-portrait.svg` — kerbal-shaped silhouette with
+  "NO IMAGE" caption, mission-control aesthetic.
+- `prototypes/career-cards.html` — standalone animation prototype for
+  the upcoming Astronaut Career page. Cards deal in with staggered 3D
+  animation, click-to-flip to mission record, mock 12-kerbal roster
+  with mixed portrait coverage to demo both states.
+
 ## [0.2.0] — 2026-05-04
 
 Major architectural pass. Save-aware, branch-aware, categorized journals.

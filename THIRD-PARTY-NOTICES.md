@@ -26,8 +26,4 @@ Embedded directly into `KSPEVH.dll` as the source file
 `src/KSPEVH/History/MiniJson.cs` (MIT license header at top of the file).
 Used for all JSON serialization and parsing in the plugin.
 
-Newtonsoft.Json was the original JSON library, but Unity 2019.4's Mono
-runtime (which KSP 1.12 ships) cannot resolve
-`System.Runtime.Serialization v4.0.0.0` that Newtonsoft.Json's `JsonWriter`
-static constructor requires. MiniJSON has zero external dependencies and
-runs cleanly under Mono.
+Newtonsoft.Json was the

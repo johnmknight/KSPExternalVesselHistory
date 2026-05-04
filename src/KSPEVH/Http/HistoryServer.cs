@@ -296,6 +296,11 @@ namespace KSPEVH.Http
                     return;
                 }
 
+                // Static file fallback — any path that didn't match a JSON
+                // route gets resolved against WebRoot/. Lets us add new
+                // pages (career.html, etc.) by dropping the file in.
+                if (TryServeStaticFile(ctx, path)) return;
+
                 Reply(ctx, 404, "application/json",
                     $"{{\"error\":\"not_found\",\"path\":\"{JsonEscape(path)}\"}}");
             }
@@ -525,176 +530,12 @@ namespace KSPEVH.Http
             return root;
         }
 
-        // Embedded fallback. Matches the prototype's NO_PHOTO_SVG so the
-        // missing-portrait look is consistent regardless of whether
-        // WebRoot/img/no-portrait.svg shipped.
-        private const string BuiltinNoPortraitSvg =
-            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>" +
-              "<defs>" +
-                "<pattern id='hatch' width='6' height='6' patternUnits='userSpaceOnUse'>" +
-                  "<path d='M-1,1 l2,-2 M0,6 l6,-6 M5,7 l2,-2' stroke='#1c2330' stroke-width='1'/>" +
-                "</pattern>" +
-              "</defs>" +
-              "<rect width='100' height='100' fill='#0a0e13'/>" +
-              "<rect width='100' height='100' fill='url(#hatch)'/>" +
-              "<circle cx='50' cy='38' r='15' fill='#1c2330'/>" +
-              "<path d='M 22 100 C 22 70, 78 70, 78 100 Z' fill='#1c2330'/>" +
-              "<text x='50' y='90' fill='#4a5564' font-family='monospace' " +
-                  "font-size='6' text-anchor='middle' letter-spacing='0.5'>NO IMAGE</text>" +
-            "</svg>";
-
-        private static int? ParseBranch(HttpListenerContext ctx)
+        /// <summary>
+        /// Serve any path that maps to an existing file under WebRoot/.
+        /// Returns true if served (200), false if no matching file (caller
+        /// should 404). Rejects path-traversal attempts.
+        /// </summary>
+        private bool TryServeStaticFile(HttpListenerContext ctx, string path)
         {
-            string v = ctx.Request.QueryString.Get("branch");
-            if (string.IsNullOrEmpty(v)) return null;
-            if (v == "all") return null;
-            if (int.TryParse(v, out int n)) return n;
-            return null;
-        }
-
-        // ----------------------------------------------------------------
-        // SSE
-        // ----------------------------------------------------------------
-
-        private void BeginSseStream(HttpListenerContext ctx)
-        {
-            try
-            {
-                ctx.Response.StatusCode = 200;
-                ctx.Response.ContentType = "text/event-stream";
-                ctx.Response.Headers.Add("Cache-Control", "no-cache");
-                ctx.Response.Headers.Add("Connection", "keep-alive");
-                ctx.Response.SendChunked = true;
-
-                // Initial comment frame so the browser confirms the
-                // connection without needing a real event. Also
-                // doubles as a useful "did the SSE plumbing work"
-                // signal in the test page.
-                string hello = $": kspevh stream open at {DateTime.UtcNow:o}\n\n";
-                byte[] helloBytes = Encoding.UTF8.GetBytes(hello);
-                ctx.Response.OutputStream.Write(helloBytes, 0, helloBytes.Length);
-                ctx.Response.OutputStream.Flush();
-
-                var sub = new SseSubscriber
-                {
-                    Context = ctx,
-                    Stream = ctx.Response.OutputStream,
-                };
-                lock (_subsLock) _subs.Add(sub);
-
-                Debug.Log(
-                    $"{KSPEVHPlugin.LogPrefix} SSE subscriber added " +
-                    $"(now {SubscriberCount})");
-
-                // Don't close ctx — the connection stays open until
-                // the client disconnects, at which point Push() detects
-                // a write failure and prunes this subscriber.
-            }
-            catch (Exception ex)
-            {
-                Debug.LogWarning(
-                    $"{KSPEVHPlugin.LogPrefix} BeginSseStream: {ex.Message}");
-                try { ctx.Response.Close(); } catch { }
-            }
-        }
-
-        private void CloseAllSubscribers()
-        {
-            lock (_subsLock)
-            {
-                foreach (var s in _subs)
-                {
-                    try { s.Context.Response.Close(); } catch { }
-                }
-                _subs.Clear();
-            }
-        }
-
-        // ----------------------------------------------------------------
-        // Helpers
-        // ----------------------------------------------------------------
-
-        private static int ParseLimit(HttpListenerContext ctx, int defaultLimit)
-        {
-            string v = ctx.Request.QueryString.Get("limit");
-            if (int.TryParse(v, out int n) && n > 0 && n <= 10000) return n;
-            return defaultLimit;
-        }
-
-        private static string ResolveWebRootIndex()
-        {
-            // The DLL lives at GameData/KSPEVH/Plugins/KSPEVH.dll;
-            // bundled WebRoot sits next to the Plugins directory at
-            // GameData/KSPEVH/WebRoot/.
-            string dllDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
-            string modDir = Path.GetDirectoryName(dllDir) ?? dllDir;
-            return Path.Combine(modDir, "WebRoot", "index.html");
-        }
-
-        private void StreamFile(HttpListenerContext ctx, string path, string contentType)
-        {
-            try
-            {
-                ctx.Response.StatusCode = 200;
-                ctx.Response.ContentType = contentType;
-                ctx.Response.SendChunked = true;
-                using (var fs = File.OpenRead(path))
-                using (var os = ctx.Response.OutputStream)
-                {
-                    byte[] buf = new byte[16 * 1024];
-                    int read;
-                    while ((read = fs.Read(buf, 0, buf.Length)) > 0)
-                        os.Write(buf, 0, read);
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.LogWarning(
-                    $"{KSPEVHPlugin.LogPrefix} StreamFile({path}): " +
-                    $"{ex.GetType().Name}: {ex.Message}");
-                try { ctx.Response.OutputStream.Close(); } catch { }
-            }
-        }
-
-        private static void Reply(HttpListenerContext ctx, int status, string contentType, string body)
-        {
-            byte[] bytes = Encoding.UTF8.GetBytes(body ?? "");
-            ctx.Response.StatusCode = status;
-            ctx.Response.ContentType = contentType;
-            ctx.Response.ContentLength64 = bytes.Length;
-            using (var os = ctx.Response.OutputStream)
-                os.Write(bytes, 0, bytes.Length);
-        }
-
-        private static string JsonEscape(string s)
-        {
-            // Just enough escaping for embedding inline in 404 bodies.
-            // Real responses always go through JournalStore.ToJson.
-            if (s == null) return "";
-            return s.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        }
-
-        // ----------------------------------------------------------------
-
-        private class SseSubscriber
-        {
-            public HttpListenerContext Context;
-            public Stream Stream;
-        }
-
-        [Serializable]
-        private class HealthPayload
-        {
-            public string name;
-            public string version;
-            public string status;
-            public int uptimeSeconds;
-            public bool mqttConnected;
-            public string currentSave;     // null until a save is loaded
-            public int currentBranch;      // -1 if no save
-            public int vesselsTracked;
-            public int kerbalsTracked;
-            public int sseSubscribers;
-        }
-    }
-}
+            if (string.IsNullOrEmpty(path) || path == "/") return false;
+ 

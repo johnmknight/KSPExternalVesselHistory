@@ -122,7 +122,4 @@
     <Copy SourceFiles="@(DeployLicense)"  DestinationFolder="$(KSPGameData)" ContinueOnError="true" />
     <Copy SourceFiles="@(DeployWebRoot)"  DestinationFolder="$(KSPGameData)\WebRoot\%(RecursiveDir)" ContinueOnError="true" />
     <Copy SourceFiles="@(DeploySettings)" DestinationFolder="$(KSPGameData)" ContinueOnError="true" />
-    <Message Importance="high" Text="Deployed @(DeployDlls->'%(Filename)%(Extension)', ', ') + WebRoot to $(KSPGameData)" />
-  </Target>
-
-</Project>
+    <Message Importance="

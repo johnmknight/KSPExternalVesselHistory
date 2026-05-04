@@ -179,8 +179,215 @@ namespace KSPEVH.History
         }
 
         // ----------------------------------------------------------------
+        // Query API (used by HistoryServer to back HTTP routes)
+        // ----------------------------------------------------------------
+
+        /// <summary>
+        /// Enumerate every tracked vessel by reading the snapshot files
+        /// in VesselsDir. Cheap (one stat + small read per vessel) and
+        /// always reflects on-disk truth — no in-memory caching, so
+        /// stale snapshots cannot drift out of sync.
+        /// </summary>
+        public List<VesselSummary> ListVessels()
+        {
+            var list = new List<VesselSummary>();
+            if (!Directory.Exists(VesselsDir)) return list;
+            foreach (var path in Directory.EnumerateFiles(VesselsDir, "*.json"))
+            {
+                try
+                {
+                    string json = File.ReadAllText(path);
+                    var snap = JsonConvert.DeserializeObject<VesselSnapshot>(json, _jsonSettings);
+                    if (snap == null) continue;
+                    string name = null;
+                    if (snap.data != null && snap.data.TryGetValue("name", out var n))
+                        name = n?.ToString();
+                    list.Add(new VesselSummary
+                    {
+                        vesselPid = snap.vesselPid,
+                        name = name,
+                        lastEventUt = snap.lastEventUt,
+                        lastEventType = snap.lastEventType,
+                        lastEventTs = snap.lastEventTs,
+                        eventCount = CountEventLines(JsonlPathForVessel(snap.vesselPid)),
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning(
+                        $"{KSPEVHPlugin.LogPrefix} ListVessels: skipped '{path}' " +
+                        $"({ex.GetType().Name}: {ex.Message})");
+                }
+            }
+            // Newest-first by ut so the test page lands on the most
+            // interesting vessel without the consumer needing to sort.
+            list.Sort((a, b) => b.lastEventUt.CompareTo(a.lastEventUt));
+            return list;
+        }
+
+        /// <summary>Enumerate every tracked kerbal by reading their snapshot files.</summary>
+        public List<KerbalSummary> ListKerbals()
+        {
+            var list = new List<KerbalSummary>();
+            if (!Directory.Exists(KerbalsDir)) return list;
+            foreach (var path in Directory.EnumerateFiles(KerbalsDir, "*.json"))
+            {
+                try
+                {
+                    string json = File.ReadAllText(path);
+                    var snap = JsonConvert.DeserializeObject<KerbalSnapshot>(json, _jsonSettings);
+                    if (snap == null) continue;
+                    list.Add(new KerbalSummary
+                    {
+                        name = snap.name,
+                        lastEventUt = snap.lastEventUt,
+                        lastEventType = snap.lastEventType,
+                        lastEventTs = snap.lastEventTs,
+                        lastVesselPid = snap.lastVesselPid,
+                        eventCount = CountEventLines(JsonlPathForKerbal(snap.name)),
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning(
+                        $"{KSPEVHPlugin.LogPrefix} ListKerbals: skipped '{path}' " +
+                        $"({ex.GetType().Name}: {ex.Message})");
+                }
+            }
+            list.Sort((a, b) => b.lastEventUt.CompareTo(a.lastEventUt));
+            return list;
+        }
+
+        /// <summary>Return the raw snapshot JSON for a vessel, or null if unknown.</summary>
+        public string ReadVesselSnapshotJson(string pid)
+        {
+            if (string.IsNullOrEmpty(pid)) return null;
+            string path = Path.Combine(VesselsDir, SafeFileName(pid) + ".json");
+            return File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+
+        /// <summary>Return the raw snapshot JSON for a kerbal, or null if unknown.</summary>
+        public string ReadKerbalSnapshotJson(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            string path = Path.Combine(KerbalsDir, SafeFileName(name) + ".json");
+            return File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+
+        /// <summary>Filesystem path of a vessel's events JSONL log, or null if no log exists.</summary>
+        public string GetVesselEventsPath(string pid)
+        {
+            if (string.IsNullOrEmpty(pid)) return null;
+            string path = JsonlPathForVessel(pid);
+            return File.Exists(path) ? path : null;
+        }
+
+        /// <summary>Filesystem path of a kerbal's events JSONL log, or null if no log exists.</summary>
+        public string GetKerbalEventsPath(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            string path = JsonlPathForKerbal(name);
+            return File.Exists(path) ? path : null;
+        }
+
+        /// <summary>
+        /// Tail-read the last <paramref name="lastN"/> events from a
+        /// vessel's JSONL log. v1 just reads the whole file and slices —
+        /// fine for the event volumes KSPEVH sees in practice. If logs
+        /// grow into the megabytes a future version can switch to a
+        /// reverse stream reader.
+        /// </summary>
+        public List<EventEntry> ReadVesselEvents(string pid, int lastN)
+        {
+            return TailJsonl(GetVesselEventsPath(pid), lastN);
+        }
+
+        /// <summary>Tail-read the last N events from a kerbal's JSONL log.</summary>
+        public List<EventEntry> ReadKerbalEvents(string name, int lastN)
+        {
+            return TailJsonl(GetKerbalEventsPath(name), lastN);
+        }
+
+        /// <summary>
+        /// Coarse stats for /health: how many vessels and kerbals have
+        /// snapshot files on disk.
+        /// </summary>
+        public JournalStats GetStats()
+        {
+            return new JournalStats
+            {
+                vesselsTracked = Directory.Exists(VesselsDir)
+                    ? Directory.GetFiles(VesselsDir, "*.json").Length : 0,
+                kerbalsTracked = Directory.Exists(KerbalsDir)
+                    ? Directory.GetFiles(KerbalsDir, "*.json").Length : 0,
+            };
+        }
+
+        /// <summary>
+        /// Public JSON serializer matching JournalStore's wire conventions.
+        /// HistoryServer uses this so all responses share the same
+        /// formatting (camelCase preserving field names, indented for
+        /// human readability, ISO 8601 dates).
+        /// </summary>
+        public string ToJson(object value, bool indented = true)
+        {
+            return JsonConvert.SerializeObject(
+                value,
+                indented ? Formatting.Indented : Formatting.None,
+                _jsonSettings);
+        }
+
+        // ----------------------------------------------------------------
         // Internals
         // ----------------------------------------------------------------
+
+        private string JsonlPathForVessel(string pid) =>
+            Path.Combine(VesselsDir, SafeFileName(pid ?? "") + ".events.jsonl");
+
+        private string JsonlPathForKerbal(string name) =>
+            Path.Combine(KerbalsDir, SafeFileName(name ?? "") + ".events.jsonl");
+
+        private int CountEventLines(string path)
+        {
+            if (!File.Exists(path)) return 0;
+            int count = 0;
+            try
+            {
+                using (var sr = new StreamReader(path))
+                    while (sr.ReadLine() != null) count++;
+            }
+            catch { }
+            return count;
+        }
+
+        private List<EventEntry> TailJsonl(string path, int lastN)
+        {
+            var result = new List<EventEntry>();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return result;
+            if (lastN <= 0) lastN = 50;
+            try
+            {
+                string[] all = File.ReadAllLines(path);
+                int start = Math.Max(0, all.Length - lastN);
+                for (int i = start; i < all.Length; i++)
+                {
+                    if (string.IsNullOrWhiteSpace(all[i])) continue;
+                    try
+                    {
+                        var e = JsonConvert.DeserializeObject<EventEntry>(all[i], _jsonSettings);
+                        if (e != null) result.Add(e);
+                    }
+                    catch { /* tolerate one bad line */ }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning(
+                    $"{KSPEVHPlugin.LogPrefix} TailJsonl({path}): " +
+                    $"{ex.GetType().Name}: {ex.Message}");
+            }
+            return result;
+        }
 
         private void AppendJsonl(string path, string line)
         {
@@ -291,6 +498,43 @@ namespace KSPEVH.History
             public List<string> vessels = new List<string>();
             public List<string> kerbals = new List<string>();
             public string lastUpdatedTs;
+        }
+
+        /// <summary>
+        /// Compact summary of one vessel for the listing endpoint.
+        /// Lighter than VesselSnapshot — drops the full data dict so
+        /// the /vessels.json response stays small even with hundreds
+        /// of vessels.
+        /// </summary>
+        [Serializable]
+        public class VesselSummary
+        {
+            public string vesselPid;
+            public string name;
+            public double lastEventUt;
+            public string lastEventType;
+            public string lastEventTs;
+            public int eventCount;
+        }
+
+        /// <summary>Compact summary of one kerbal for the listing endpoint.</summary>
+        [Serializable]
+        public class KerbalSummary
+        {
+            public string name;
+            public double lastEventUt;
+            public string lastEventType;
+            public string lastEventTs;
+            public string lastVesselPid;
+            public int eventCount;
+        }
+
+        /// <summary>Coarse counts surfaced via /health.</summary>
+        [Serializable]
+        public class JournalStats
+        {
+            public int vesselsTracked;
+            public int kerbalsTracked;
         }
     }
 }

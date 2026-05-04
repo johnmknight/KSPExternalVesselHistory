@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using KSPEVH.Http;
 using KSPEVH.Mqtt;
 using UnityEngine;
 
@@ -29,17 +30,19 @@ namespace KSPEVH.History
         private readonly Settings _settings;
         private readonly JournalStore _store;
         private readonly MqttBridge _bridge;
+        private readonly HistoryServer _server;
 
         // Track our own subscription state so we never double-register
         // (Unity's lifecycle can be surprising) or unhook something we
         // never hooked.
         private bool _registered;
 
-        public EventTracker(Settings settings, JournalStore store, MqttBridge bridge)
+        public EventTracker(Settings settings, JournalStore store, MqttBridge bridge, HistoryServer server)
         {
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _store = store ?? throw new ArgumentNullException(nameof(store));
             _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
+            _server = server ?? throw new ArgumentNullException(nameof(server));
         }
 
         /// <summary>Wire up every GameEvents hook this class consumes.</summary>
@@ -303,6 +306,7 @@ namespace KSPEVH.History
                 if (entry == null) return;
                 _store.Append(entry);
                 _bridge.PublishEvent(entry);
+                _server.Push(entry);
             }
             catch (Exception ex)
             {

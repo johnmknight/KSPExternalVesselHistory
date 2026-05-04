@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KSPEVH · Mission Control Test Console</title>
+<style>
+  /* --------- Mission control palette --------- */
+  :root {
+    --bg:        #0a0e13;
+    --panel:     #131922;
+    --panel-2:   #0f141c;
+    --border:    #2a3340;
+    --border-2:  #1c2330;
+    --text:      #d4dde6;
+    --text-dim:  #6b7888;
+    --text-mute: #4a5564;
+    --amber:     #f59e0b;
+    --cyan:      #06b6d4;
+    --cyan-d:    #0e7490;
+    --green:     #10b981;
+    --red:       #ef4444;
+    --yellow:    #eab308;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, 'Courier New', monospace;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+
+  /* --------- Header --------- */
+  header {
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    flex-wrap: wrap;
+  }
+  header .brand {
+    color: var(--amber);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    font-size: 14px;
+  }
+  header .brand .sub {
+    color: var(--text-dim);
+    font-weight: 400;
+    margin-left: 8px;
+    letter-spacing: 0.04em;
+  }
+  header .stats {
+    display: flex;
+    gap: 14px;
+    color: var(--text-dim);
+    font-size: 12px;
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
+  header .stats .stat .v {
+    color: var(--text);
+    font-weight: 600;
+  }
+  header .stats .stat .v.warn { color: var(--yellow); }
+  header .stats .stat .v.bad  { color: var(--red); }
+  header .stats .stat .v.good { color: var(--green); }
+
+  .led {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--text-mute);
+    margin-right: 6px;
+    vertical-align: -1px;
+    box-shadow: 0 0 0 0 transparent;
+    transition: background 0.15s;
+  }
+  .led.on  { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .led.off { background: var(--red); box-shadow: 0 0 4px var(--red); }
+  .led.pulse {
+    animation: pulse 0.4s ease-out;
+  }
+  @keyframes pulse {
+    0%   { transform: scale(1.0); box-shadow: 0 0 0 0 var(--cyan); }
+    50%  { transform: scale(1.6); box-shadow: 0 0 8px 2px var(--cyan); }
+    100% { transform: scale(1.0); box-shadow: 0 0 0 0 transparent; }
+  }
+
+  /* --------- Layout --------- */
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 280px 280px 1fr;
+    grid-template-rows: 1fr auto;
+    gap: 1px;
+    background: var(--border-2);
+    min-height: 0;
+  }
+  main > section { background: var(--panel); overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+  main > section.full-width { grid-column: 1 / -1; }
+
+  .panel-h {
+    padding: 6px 12px;
+    background: var(--panel-2);
+    border-bottom: 1px solid var(--border);
+    color: var(--text-dim);
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .panel-h .count {
+    color: var(--cyan);
+    font-weight: 600;
+  }
+  .panel-b {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  /* --------- List items --------- */
+  .item {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-2);
+    cursor: pointer;
+    transition: background 0.1s;
+  }
+  .item:hover { background: rgba(6, 182, 212, 0.06); }
+  .item.selected { background: rgba(245, 158, 11, 0.12); border-left: 2px solid var(--amber); padding-left: 10px; }
+  .item .row1 {
+    display: flex; justify-content: space-between; gap: 8px;
+    color: var(--text); font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .item .row2 {
+    color: var(--text-dim);
+    font-size: 11px;
+    margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .item .row1 .meta { color: var(--text-mute); font-size: 11px; font-weight: 400; flex-shrink: 0; }
+
+  .empty {
+    padding: 16px 12px;
+    color: var(--text-mute);
+    font-style: italic;
+    font-size: 12px;
+  }
+
+  /* --------- Live event ticker --------- */
+  .tick {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border-2);
+    font-size: 12px;
+  }
+  .tick:first-child { animation: flash 0.6s ease-out; }
+  @keyframes flash {
+    0% { background: rgba(6, 182, 212, 0.25); }
+    100% { background: transparent; }
+  }
+  .tick .row1 {
+    display: flex; gap: 10px; align-items: baseline;
+  }
+  .tick .ts { color: var(--text-mute); font-size: 11px; flex-shrink: 0; }
+  .tick .type { color: var(--cyan); font-weight: 600; }
+  .tick .vid { color: var(--text-dim); font-size: 11px; margin-left: auto; }
+  .tick .data {
+    color: var(--text-dim);
+    font-size: 11px;
+    margin-top: 2px;
+    word-break: break-all;
+  }
+  .tick.evt-vessel .type { color: var(--cyan); }
+  .tick.evt-kerbal .type { color: var(--amber); }
+
+  /* --------- Detail panel (full-width row) --------- */
+  .detail {
+    padding: 12px 14px;
+    overflow-y: auto;
+    max-height: 360px;
+  }
+  .detail h2 {
+    margin: 0 0 8px 0;
+    font-size: 14px;
+    color: var(--amber);
+    letter-spacing: 0.04em;
+  }
+  .detail .kv {
+    display: grid;
+    grid-template-columns: 160px 1fr;
+    gap: 4px 12px;
+    font-size: 12px;
+    margin-bottom: 12px;
+  }
+  .detail .kv .k { color: var(--text-dim); }
+  .detail .kv .v { color: var(--text); word-break: break-all; }
+  .detail pre {
+    background: var(--panel-2);
+    border: 1px solid var(--border-2);
+    padding: 8px 10px;
+    color: var(--text);
+    font-size: 11px;
+    line-height: 1.5;
+    margin: 0;
+    overflow-x: auto;
+    white-space: pre-wrap;
+  }
+  .detail .events {
+    margin-top: 10px;
+    border-top: 1px solid var(--border-2);
+    padding-top: 8px;
+  }
+  .detail .events h3 {
+    margin: 0 0 6px 0;
+    font-size: 12px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+
+  /* --------- Footer --------- */
+  footer {
+    padding: 6px 14px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    color: var(--text-mute);
+    font-size: 11px;
+    display: flex;
+    gap: 18px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  footer code { color: var(--text-dim); }
+  footer a { color: var(--cyan); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+
+  /* --------- Scrollbar --------- */
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: var(--bg); }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 0; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-mute); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    KSPEVH <span class="sub">MISSION CONTROL TEST CONSOLE</span>
+  </div>
+  <div class="stats">
+    <div class="stat"><span class="led" id="led-http"></span>HTTP <span class="v" id="s-version">--</span></div>
+    <div class="stat"><span class="led" id="led-mqtt"></span>MQTT <span class="v" id="s-mqtt">--</span></div>
+    <div class="stat"><span class="led" id="led-sse"></span>SSE <span class="v" id="s-sse">--</span></div>
+    <div class="stat">UPTIME <span class="v" id="s-uptime">--</span></div>
+    <div class="stat">VESSELS <span class="v" id="s-vessels">--</span></div>
+    <div class="stat">KERBALS <span class="v" id="s-kerbals">--</span></div>
+    <div class="stat">EVENTS RX <span class="v" id="s-rx">0</span></div>
+  </div>
+</header>
+
+<main>
+  <section id="vessels-panel">
+    <div class="panel-h">
+      <span>VESSELS</span>
+      <span class="count" id="vessels-count">0</span>
+    </div>
+    <div class="panel-b" id="vessels-list">
+      <div class="empty">no vessels yet — fly something</div>
+    </div>
+  </section>
+
+  <section id="kerbals-panel">
+    <div class="panel-h">
+      <span>KERBALS</span>
+      <span class="count" id="kerbals-count">0</span>
+    </div>
+    <div class="panel-b" id="kerbals-list">
+      <div class="empty">no kerbals yet — recruit or load a save</div>
+    </div>
+  </section>
+
+  <section id="ticker-panel">
+    <div class="panel-h">
+      <span>LIVE EVENT TICKER (SSE)</span>
+      <span class="count" id="ticker-count">0</span>
+    </div>
+    <div class="panel-b" id="ticker">
+      <div class="empty">awaiting first event from /stream...</div>
+    </div>
+  </section>
+
+  <section class="full-width" id="detail-panel">
+    <div class="panel-h">
+      <span id="detail-title">DETAIL</span>
+      <span id="detail-source"></span>
+    </div>
+    <div class="detail" id="detail">
+      <div class="empty">select a vessel or kerbal to inspect</div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>API: <a href="/health" target="_blank">/health</a> · <a href="/vessels.json" target="_blank">/vessels.json</a> · <a href="/kerbals.json" target="_blank">/kerbals.json</a> · <code>/stream</code></span>
+  <span id="last-poll">--</span>
+</footer>
+
+<script>
+  // -------------------- state --------------------
+  const state = {
+    selected: null,            // { kind: 'vessel'|'kerbal', id: ... }
+    rxCount: 0,
+    sseOpen: false,
+    tickerCap: 200,
+  };
+
+  // -------------------- helpers --------------------
+  const $ = (id) => document.getElementById(id);
+
+  function setLed(id, on) {
+    const el = $(id);
+    el.classList.remove('on', 'off');
+    el.classList.add(on ? 'on' : 'off');
+  }
+  function pulseLed(id) {
+    const el = $(id);
+    el.classList.remove('pulse');
+    void el.offsetWidth;     // restart animation
+    el.classList.add('pulse');
+  }
+  function fmtUt(ut) {
+    if (ut == null) return '--';
+    const s = Math.floor(ut);
+    const days = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const ss = s % 60;
+    return `${days}d ${h.toString().padStart(2,'0')}:${m.toString().padStart(2,'0')}:${ss.toString().padStart(2,'0')}`;
+  }
+  function fmtTs(iso) {
+    if (!iso) return '--';
+    try { return new Date(iso).toLocaleTimeString(); } catch { return iso; }
+  }
+  function fmtUptime(s) {
+    if (s == null) return '--';
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const ss = s % 60;
+    return `${h}h ${m}m ${ss}s`;
+  }
+  function escape(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // -------------------- /health polling --------------------
+  async function pollHealth() {
+    try {
+      const r = await fetch('/health', { cache: 'no-store' });
+      if (!r.ok) throw new Error('http ' + r.status);
+      const j = await r.json();
+      setLed('led-http', true);
+      setLed('led-mqtt', !!j.mqttConnected);
+      $('s-version').textContent = j.version || '--';
+      $('s-mqtt').textContent = j.mqttConnected ? 'CONN' : 'DOWN';
+      $('s-mqtt').className = 'v ' + (j.mqttConnected ? 'good' : 'bad');
+      $('s-uptime').textContent = fmtUptime(j.uptimeSeconds);
+      $('s-vessels').textContent = j.vesselsTracked ?? '--';
+      $('s-kerbals').textContent = j.kerbalsTracked ?? '--';
+      $('last-poll').textContent = 'last poll: ' + new Date().toLocaleTimeString();
+    } catch (e) {
+      setLed('led-http', false);
+      $('s-version').textContent = 'ERR';
+      $('s-version').className = 'v bad';
+    }
+  }
+
+  // -------------------- vessel + kerbal lists --------------------
+  async function pollVessels() {
+    try {
+      const r = await fetch('/vessels.json', { cache: 'no-store' });
+      if (!r.ok) return;
+      const items = await r.json();
+      renderList('vessels-list', 'vessels-count', items, 'vessel',
+        (it) => ({
+          id: it.vesselPid,
+          line1: it.name || it.vesselPid || '(unnamed)',
+          line2: (it.lastEventType || '--') + '  ·  UT ' + fmtUt(it.lastEventUt),
+          meta: (it.eventCount ?? 0) + ' evt',
+        }));
+    } catch (e) { /* swallow — header LED already conveys state */ }
+  }
+
+  async function pollKerbals() {
+    try {
+      const r = await fetch('/kerbals.json', { cache: 'no-store' });
+      if (!r.ok) return;
+      const items = await r.json();
+      renderList('kerbals-list', 'kerbals-count', items, 'kerbal',
+        (it) => ({
+          id: it.name,
+          line1: it.name || '(unnamed)',
+          line2: (it.lastEventType || '--') + '  ·  UT ' + fmtUt(it.lastEventUt),
+          meta: (it.eventCount ?? 0) + ' evt',
+        }));
+    } catch (e) { /* swallow */ }
+  }
+
+  function renderList(elId, countId, items, kind, mapper) {
+    const root = $(elId);
+    $(countId).textContent = items.length;
+    if (!items.length) {
+      root.innerHTML = `<div class="empty">no ${kind}s yet — fly something or load a save</div>`;
+      return;
+    }
+    const html = items.map((it) => {
+      const m = mapper(it);
+      const sel = state.selected &&
+        state.selected.kind === kind &&
+        state.selected.id === m.id ? ' selected' : '';
+      return `<div class="item${sel}" data-kind="${kind}" data-id="${escape(m.id)}">
+        <div class="row1"><span>${escape(m.line1)}</span><span class="meta">${escape(m.meta)}</span></div>
+        <div class="row2">${escape(m.line2)}</div>
+      </div>`;
+    }).join('');
+    root.innerHTML = html;
+    root.querySelectorAll('.item').forEach((el) => {
+      el.addEventListener('click', () => selectEntity(el.dataset.kind, el.dataset.id));
+    });
+  }
+
+  // -------------------- detail panel --------------------
+  async function selectEntity(kind, id) {
+    state.selected = { kind, id };
+    document.querySelectorAll('.item').forEach((el) => el.classList.remove('selected'));
+    document.querySelectorAll(`.item[data-kind="${kind}"][data-id="${CSS.escape(id)}"]`)
+      .forEach((el) => el.classList.add('selected'));
+
+    const detail = $('detail');
+    const title = $('detail-title');
+    const source = $('detail-source');
+    title.textContent = (kind === 'vessel' ? 'VESSEL · ' : 'KERBAL · ') + id;
+    detail.innerHTML = '<div class="empty">loading...</div>';
+
+    try {
+      const snapUrl = (kind === 'vessel' ? '/vessel/' : '/kerbal/') + encodeURIComponent(id);
+      const evUrl   = snapUrl + '/events?limit=20';
+      source.textContent = snapUrl + '   +   ' + evUrl;
+
+      const [snap, events] = await Promise.all([
+        fetch(snapUrl, { cache: 'no-store' }).then((r) => r.ok ? r.json() : null),
+        fetch(evUrl,   { cache: 'no-store' }).then((r) => r.ok ? r.json() : []),
+      ]);
+
+      if (!snap) {
+        detail.innerHTML = '<div class="empty">snapshot 404 — no events yet for this entity</div>';
+        return;
+      }
+
+      let kvHtml = '';
+      Object.entries(snap).forEach(([k, v]) => {
+        if (k === 'data') return;
+        const display = (typeof v === 'object') ? JSON.stringify(v) : v;
+        kvHtml += `<span class="k">${escape(k)}</span><span class="v">${escape(display)}</span>`;
+      });
+
+      const dataPretty = snap.data && Object.keys(snap.data).length
+        ? `<pre>${escape(JSON.stringify(snap.data, null, 2))}</pre>`
+        : '<div class="empty">data: empty</div>';
+
+      const eventsHtml = events.length
+        ? events.slice().reverse().map((e) => `
+            <div class="tick evt-${kind}">
+              <div class="row1">
+                <span class="ts">${escape(fmtTs(e.realTs))}</span>
+                <span class="type">${escape(e.type || '?')}</span>
+                <span class="vid">UT ${escape(fmtUt(e.ut))}</span>
+              </div>
+              <div class="data">${escape(JSON.stringify(e.data || {}))}</div>
+            </div>`).join('')
+        : '<div class="empty">no events yet</div>';
+
+      detail.innerHTML = `
+        <h2>${escape(title.textContent)}</h2>
+        <div class="kv">${kvHtml}</div>
+        <h3 style="margin:8px 0 6px 0;font-size:11px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.08em">DATA</h3>
+        ${dataPretty}
+        <div class="events">
+          <h3>RECENT EVENTS (${events.length})</h3>
+          ${eventsHtml}
+        </div>
+      `;
+    } catch (e) {
+      detail.innerHTML = '<div class="empty">error: ' + escape(e.message) + '</div>';
+    }
+  }
+
+  // -------------------- SSE --------------------
+  function connectStream() {
+    let es;
+    try {
+      es = new EventSource('/stream');
+    } catch (e) {
+      setLed('led-sse', false);
+      $('s-sse').textContent = 'ERR';
+      return;
+    }
+
+    es.onopen = () => {
+      state.sseOpen = true;
+      setLed('led-sse', true);
+      $('s-sse').textContent = 'OPEN';
+      $('s-sse').className = 'v good';
+    };
+    es.onerror = () => {
+      state.sseOpen = false;
+      setLed('led-sse', false);
+      $('s-sse').textContent = 'DOWN';
+      $('s-sse').className = 'v bad';
+      // EventSource auto-reconnects, no manual retry needed.
+    };
+    es.onmessage = (ev) => {
+      let entry;
+      try { entry = JSON.parse(ev.data); }
+      catch { return; }
+      onEvent(entry);
+    };
+  }
+
+  function onEvent(entry) {
+    state.rxCount++;
+    $('s-rx').textContent = state.rxCount;
+    pulseLed('led-sse');
+
+    const isKerbal = (entry.type || '').startsWith('kerbal_') ||
+                     (entry.crew && entry.crew.length && !entry.vesselPid);
+    const cls = isKerbal ? 'evt-kerbal' : 'evt-vessel';
+
+    const node = document.createElement('div');
+    node.className = 'tick ' + cls;
+    node.innerHTML = `
+      <div class="row1">
+        <span class="ts">${escape(fmtTs(entry.realTs))}</span>
+        <span class="type">${escape(entry.type || '?')}</span>
+        <span class="vid">${escape(entry.vesselPid ? entry.vesselPid.substring(0, 8) : '')}${entry.crew && entry.crew.length ? ' · ' + escape(entry.crew.join(',')) : ''}</span>
+      </div>
+      <div class="data">${escape(JSON.stringify(entry.data || {}))}</div>
+    `;
+    const ticker = $('ticker');
+    // First event clears placeholder.
+    if (ticker.querySelector('.empty')) ticker.innerHTML = '';
+    ticker.insertBefore(node, ticker.firstChild);
+
+    // Cap ticker length so the page doesn't grow unbounded.
+    while (ticker.children.length > state.tickerCap) {
+      ticker.removeChild(ticker.lastChild);
+    }
+    $('ticker-count').textContent = ticker.querySelectorAll('.tick').length;
+
+    // If the event involves the currently-selected entity, refresh detail.
+    if (state.selected) {
+      const sel = state.selected;
+      if (sel.kind === 'vessel' && entry.vesselPid === sel.id) {
+        selectEntity('vessel', sel.id);
+      } else if (sel.kind === 'kerbal' &&
+                 entry.crew && entry.crew.includes(sel.id)) {
+        selectEntity('kerbal', sel.id);
+      }
+    }
+  }
+
+  // -------------------- boot --------------------
+  pollHealth();
+  pollVessels();
+  pollKerbals();
+  connectStream();
+  setInterval(pollHealth,  2000);
+  setInterval(pollVessels, 5000);
+  setInterval(pollKerbals, 5000);
+</script>
+</body>
+</html>

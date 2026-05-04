@@ -106,17 +106,20 @@
       <DeployScripts Include="$(MSBuildProjectDirectory)\..\..\scripts\install-check.ps1" />
       <DeployLicense Include="$(MSBuildProjectDirectory)\..\..\LICENSE" />
       <DeployLicense Include="$(MSBuildProjectDirectory)\..\..\THIRD-PARTY-NOTICES.md" />
+      <DeployWebRoot Include="$(MSBuildProjectDirectory)\..\..\WebRoot\**\*.*" />
       <DeploySettings Include="$(MSBuildProjectDirectory)\..\..\GameData\KSPEVH\Settings.cfg"
                       Condition="!Exists('$(KSPGameData)\Settings.cfg')" />
     </ItemGroup>
     <MakeDir Directories="$(KSPGameData)\Plugins" />
+    <MakeDir Directories="$(KSPGameData)\WebRoot" />
     <Copy SourceFiles="@(DeployDlls)"     DestinationFolder="$(KSPGameData)\Plugins" ContinueOnError="true" />
     <Copy SourceFiles="@(DeployVersion)"  DestinationFolder="$(KSPGameData)" ContinueOnError="true"
           Condition="Exists('@(DeployVersion)')" />
     <Copy SourceFiles="@(DeployScripts)"  DestinationFolder="$(KSPGameData)" ContinueOnError="true" />
     <Copy SourceFiles="@(DeployLicense)"  DestinationFolder="$(KSPGameData)" ContinueOnError="true" />
+    <Copy SourceFiles="@(DeployWebRoot)"  DestinationFolder="$(KSPGameData)\WebRoot\%(RecursiveDir)" ContinueOnError="true" />
     <Copy SourceFiles="@(DeploySettings)" DestinationFolder="$(KSPGameData)" ContinueOnError="true" />
-    <Message Importance="high" Text="Deployed @(DeployDlls->'%(Filename)%(Extension)', ', ') to $(KSPGameData)\Plugins" />
+    <Message Importance="high" Text="Deployed @(DeployDlls->'%(Filename)%(Extension)', ', ') + WebRoot to $(KSPGameData)" />
   </Target>
 
 </Project>

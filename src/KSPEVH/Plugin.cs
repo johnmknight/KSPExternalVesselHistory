@@ -92,9 +92,10 @@ namespace KSPEVH
             _bridge.Start();
 
             _server = new HistoryServer(_settings, _store);
+            _server.MqttConnectionProbe = () => _bridge?.IsConnected ?? false;
             _server.Start();
 
-            _tracker = new EventTracker(_settings, _store, _bridge);
+            _tracker = new EventTracker(_settings, _store, _bridge, _server);
             _tracker.RegisterHooks();
         }
 

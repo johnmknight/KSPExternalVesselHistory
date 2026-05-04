@@ -180,9 +180,30 @@ kerbals get the silhouette until their first mission.
 - Live event ticker — Server-Sent Events stream, newest at top, with
   category-coded color (cyan for vessel, gold for transition).
 - Detail panel — snapshot fields plus the entity's last 20 events.
+- `CAREER` link in the header to the astronaut career page.
 
 Useful as a smoke test, a debug surface, and a reference
 implementation for any consumer of the HTTP/SSE API.
+
+## Astronaut career page
+
+`http://localhost:8091/career.html` serves a different view — a grid
+of trading-card-style profiles, one per kerbal in the active save.
+Cards deal in from above with a staggered 3D animation, settle into
+the grid, and flip on click to reveal a mission record on the back.
+
+- Card front: portrait (captured from in-flight gallery, or the
+  silhouette fallback if not yet captured), name, last event, total
+  event count, current UT.
+- Card back: vessels served with arrival/departure UT and reasons,
+  total mission days, status (ACTIVE / RECOVERED / KIA / UNASSIGNED
+  derived from `vesselsServed` open/close state).
+- `RELOAD` button refetches the roster; `FLIP ALL` toggles every
+  card simultaneously.
+
+Roster comes from `GET /kerbals.json`; portraits from
+`GET /kerbal/<name>/portrait.png`; back-of-card details lazy-loaded
+from `GET /kerbal/<name>` on first flip.
 
 ## On-disk layout
 

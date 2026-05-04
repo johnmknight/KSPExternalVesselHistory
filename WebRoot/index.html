@@ -71,6 +71,15 @@
     margin-left: auto;
     flex-wrap: wrap;
   }
+  header a.nav {
+    color: var(--text-dim);
+    text-decoration: none;
+    border: 1px solid var(--border);
+    padding: 6px 12px;
+    font-size: 12px;
+    letter-spacing: 0.06em;
+  }
+  header a.nav:hover { border-color: var(--cyan); color: var(--cyan); }
   header .stats .stat .v {
     color: var(--text);
     font-weight: 600;
@@ -275,6 +284,7 @@
     <div class="stat">VESSELS <span class="v" id="s-vessels">--</span></div>
     <div class="stat">KERBALS <span class="v" id="s-kerbals">--</span></div>
     <div class="stat">EVENTS RX <span class="v" id="s-rx">0</span></div>
+    <a class="nav" href="/career.html">CAREER</a>
   </div>
 </header>
 

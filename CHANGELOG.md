@@ -20,10 +20,13 @@ Format is loose [Keep a Changelog](https://keepachangelog.com/), versioning is
   route never 404s, so `<img>` tags pointing at it always render.
 - Bundled `WebRoot/img/no-portrait.svg` — kerbal-shaped silhouette with
   "NO IMAGE" caption, mission-control aesthetic.
-- `prototypes/career-cards.html` — standalone animation prototype for
-  the upcoming Astronaut Career page. Cards deal in with staggered 3D
-  animation, click-to-flip to mission record, mock 12-kerbal roster
-  with mixed portrait coverage to demo both states.
+- `WebRoot/career.html` — Astronaut Career page served by the plugin
+  at `http://localhost:8091/career.html`. Trading-card-style grid:
+  cards deal in with staggered 3D animation, click-to-flip to a
+  mission record. Roster from `/kerbals.json`, portraits from
+  `/kerbal/<name>/portrait.png`, back-of-card details lazy-loaded
+  from `/kerbal/<name>` on first flip. Linked from the test page
+  header. Replaces the prototypes/career-cards.html design preview.
 
 ## [0.2.0] — 2026-05-04
 

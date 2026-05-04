@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KSPEVH — Astronaut Career</title>
+<style>
+  /* --------- palette (matches the FDO console test page) --------- */
+  :root {
+    --bg:        #0a0e13;
+    --panel:     #131922;
+    --panel-2:   #0f141c;
+    --border:    #2a3340;
+    --border-2:  #1c2330;
+    --text:      #d4dde6;
+    --text-dim:  #6b7888;
+    --text-mute: #4a5564;
+    --amber:     #f59e0b;
+    --cyan:      #06b6d4;
+    --green:     #10b981;
+    --red:       #ef4444;
+
+    --card-w: 220px;
+    --card-h: 308px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'JetBrains Mono', 'Fira Code', Consolas, 'Courier New', monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+
+  /* --------- header --------- */
+  header {
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 18px;
+    display: flex;
+    gap: 18px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  header .brand {
+    color: var(--amber);
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    font-size: 14px;
+  }
+  header .brand .sub {
+    color: var(--text-dim);
+    font-weight: 400;
+    margin-left: 8px;
+    letter-spacing: 0.04em;
+  }
+  header .stats {
+    display: flex;
+    gap: 14px;
+    color: var(--text-dim);
+    font-size: 12px;
+    margin-left: auto;
+    flex-wrap: wrap;
+  }
+  header .stats .stat .v {
+    color: var(--text);
+    font-weight: 600;
+  }
+  header .controls { display: flex; gap: 12px; }
+  header button {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    letter-spacing: 0.06em;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  header button:hover { border-color: var(--cyan); color: var(--cyan); }
+  header a.nav {
+    color: var(--text-dim);
+    text-decoration: none;
+    border: 1px solid var(--border);
+    padding: 6px 12px;
+    font-size: 12px;
+    letter-spacing: 0.06em;
+  }
+  header a.nav:hover { border-color: var(--cyan); color: var(--cyan); }
+
+  /* --------- empty / error state --------- */
+  .placeholder {
+    text-align: center;
+    padding: 80px 24px;
+    color: var(--text-mute);
+    font-size: 13px;
+  }
+  .placeholder h2 {
+    color: var(--text-dim);
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    margin: 0 0 8px 0;
+    font-size: 14px;
+  }
+  .placeholder.error h2 { color: var(--red); }
+
+  /* --------- grid --------- */
+  main {
+    padding: 32px 24px;
+    perspective: 2000px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(var(--card-w), 1fr));
+    gap: 24px;
+    max-width: 1500px;
+    margin: 0 auto;
+    justify-items: center;
+  }
+
+  /* --------- card --------- */
+  .card {
+    width: var(--card-w);
+    height: var(--card-h);
+    perspective: 1200px;
+    cursor: pointer;
+    animation: deal 0.9s cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+    transform-style: preserve-3d;
+  }
+  @keyframes deal {
+    0% {
+      transform: translateY(-120vh) rotate(540deg) scale(0.4);
+      opacity: 0;
+    }
+    55% {
+      transform: translateY(8px) rotate(-8deg) scale(1.05);
+      opacity: 1;
+    }
+    75% {
+      transform: translateY(-2px) rotate(2deg) scale(1.0);
+    }
+    100% {
+      transform: translateY(0) rotate(0) scale(1);
+      opacity: 1;
+    }
+  }
+
+  .card-inner {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transform-style: preserve-3d;
+    transition: transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+  }
+  .card.flipped .card-inner { transform: rotateY(180deg); }
+  .card:hover:not(.flipped) .card-inner {
+    transform: translateY(-4px) scale(1.02);
+    transition-duration: 0.2s;
+  }
+
+  .face {
+    position: absolute;
+    inset: 0;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    box-shadow:
+      0 1px 0 rgba(255,255,255,0.04) inset,
+      0 8px 24px rgba(0,0,0,0.55);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* --------- card front --------- */
+  .face.front {
+    background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
+  }
+  .front-header {
+    background: var(--panel-2);
+    border-bottom: 1px solid var(--border-2);
+    padding: 6px 10px;
+    font-size: 10px;
+    color: var(--text-dim);
+    letter-spacing: 0.12em;
+    display: flex;
+    justify-content: space-between;
+  }
+  .front-header .id { color: var(--text-mute); }
+  .front-header .classified { color: var(--amber); font-weight: 600; }
+
+  .portrait-frame {
+    margin: 12px;
+    border: 1px solid var(--border);
+    background: #050709;
+    aspect-ratio: 1 / 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    overflow: hidden;
+  }
+  .portrait-frame::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      rgba(255,255,255,0.02) 0px,
+      rgba(255,255,255,0.02) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+    pointer-events: none;
+    z-index: 1;
+  }
+  .portrait-frame img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .portrait-frame .corner {
+    position: absolute;
+    width: 12px; height: 12px;
+    border-color: var(--cyan);
+    z-index: 2;
+  }
+  .portrait-frame .corner.tl { top:4px; left:4px; border-top:1px solid; border-left:1px solid; }
+  .portrait-frame .corner.tr { top:4px; right:4px; border-top:1px solid; border-right:1px solid; }
+  .portrait-frame .corner.bl { bottom:4px; left:4px; border-bottom:1px solid; border-left:1px solid; }
+  .portrait-frame .corner.br { bottom:4px; right:4px; border-bottom:1px solid; border-right:1px solid; }
+
+  .front-name {
+    padding: 4px 12px 0;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .front-sub {
+    padding: 0 12px;
+    font-size: 11px;
+    color: var(--text-dim);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .front-footer {
+    margin-top: auto;
+    padding: 6px 12px;
+    border-top: 1px solid var(--border-2);
+    background: var(--panel-2);
+    font-size: 10px;
+    color: var(--text-mute);
+    display: flex;
+    justify-content: space-between;
+  }
+  .front-footer .stat { color: var(--text-dim); }
+  .front-footer .stat .v { color: var(--text); font-weight: 600; }
+
+  /* --------- card back --------- */
+  .face.back {
+    transform: rotateY(180deg);
+    background: linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
+    padding: 10px 12px;
+  }
+  .back-title {
+    font-size: 10px;
+    letter-spacing: 0.16em;
+    color: var(--cyan);
+    border-bottom: 1px solid var(--border-2);
+    padding-bottom: 4px;
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .back-name {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: 8px;
+    color: var(--amber);
+  }
+  .back-stats {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 8px;
+    font-size: 11px;
+    margin-bottom: 8px;
+  }
+  .back-stats .k { color: var(--text-dim); }
+  .back-stats .v { color: var(--text); font-weight: 600; text-align: right; }
+
+  .back-section {
+    margin-top: 6px;
+    border-top: 1px solid var(--border-2);
+    padding-top: 6px;
+    font-size: 10px;
+  }
+  .back-section .label {
+    color: var(--text-mute);
+    letter-spacing: 0.12em;
+    margin-bottom: 2px;
+  }
+  .back-section .body { color: var(--text-dim); line-height: 1.4; word-break: break-all; }
+
+  .back-status {
+    margin-top: auto;
+    padding: 4px 8px;
+    font-size: 10px;
+    text-align: center;
+    letter-spacing: 0.18em;
+    border: 1px solid var(--border);
+  }
+  .back-status.active    { color: var(--green); border-color: var(--green); }
+  .back-status.kia       { color: var(--red);   border-color: var(--red); }
+  .back-status.recovered { color: var(--cyan);  border-color: var(--cyan); }
+  .back-status.unknown   { color: var(--text-dim); border-color: var(--border); }
+
+  .back-loading {
+    color: var(--text-mute);
+    font-style: italic;
+    font-size: 11px;
+    text-align: center;
+    margin-top: 30px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    KSPEVH <span class="sub">ASTRONAUT CAREER</span>
+  </div>
+  <div class="stats">
+    <div class="stat">SAVE <span class="v" id="s-save">--</span></div>
+    <div class="stat">BRANCH <span class="v" id="s-branch">--</span></div>
+    <div class="stat">KERBALS <span class="v" id="s-count">--</span></div>
+  </div>
+  <div class="controls">
+    <button id="reload">RELOAD</button>
+    <button id="flip-all">FLIP ALL</button>
+    <a class="nav" href="/">CONSOLE</a>
+  </div>
+</header>
+
+<main>
+  <div class="grid" id="grid"></div>
+  <div class="placeholder" id="placeholder" style="display:none">
+    <h2>NO KERBALS TRACKED</h2>
+    <p>fly a crewed mission and they'll show up here</p>
+  </div>
+  <div class="placeholder error" id="error" style="display:none">
+    <h2>UNABLE TO REACH PLUGIN</h2>
+    <p id="error-msg">--</p>
+  </div>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  // -------------------- helpers --------------------
+  // Snapshot cache: name → {snapshot, fetched: bool}. Populated lazily on
+  // first card flip so we don't N+1 the plugin on initial load.
+  const snapshotCache = new Map();
+
+  function escape(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function fmtUt(ut) {
+    if (ut == null) return '--';
+    const s = Math.floor(ut);
+    const days = Math.floor(s / 21600);   // Kerbin day = 6h = 21600s
+    const h = Math.floor((s % 21600) / 3600);
+    return `Y${1 + Math.floor(days / 426)} D${(days % 426) + 1} ${h.toString().padStart(2,'0')}h`;
+  }
+
+  function fmtMissionDays(seconds) {
+    if (!seconds || seconds < 0) return '0d';
+    return Math.floor(seconds / 21600) + 'd';
+  }
+
+  function deriveStatus(snapshot) {
+    if (!snapshot) return { code: 'unknown', label: 'UNKNOWN' };
+    const last = snapshot.lastEventType || '';
+    const open = (snapshot.vesselsServed || []).some(v => v.toUt == null);
+    if (open) return { code: 'active', label: 'ACTIVE' };
+    if (last === 'kerbal_died') return { code: 'kia', label: 'KIA' };
+    if (last === 'kerbal_recovered' || last === 'vessel_recovered')
+      return { code: 'recovered', label: 'RECOVERED' };
+    return { code: 'unknown', label: 'UNASSIGNED' };
+  }
+
+  function totalMissionSeconds(snapshot) {
+    if (!snapshot?.vesselsServed) return 0;
+    let total = 0;
+    for (const v of snapshot.vesselsServed) {
+      const from = v.fromUt || 0;
+      const to = v.toUt != null ? v.toUt : (snapshot.lastEventUt || from);
+      if (to > from) total += (to - from);
+    }
+    return total;
+  }
+
+  // -------------------- portrait URL --------------------
+  // Plugin handles fallback server-side: returns the captured PNG if any,
+  // or the silhouette SVG otherwise. The <img> never errors.
+  function portraitUrlFor(name) {
+    return '/kerbal/' + encodeURIComponent(name) + '/portrait.png';
+  }
+
+  // -------------------- header polling --------------------
+  async function pollHealth() {
+    try {
+      const r = await fetch('/health', { cache: 'no-store' });
+      if (!r.ok) return;
+      const j = await r.json();
+      $('s-save').textContent = j.currentSave || '--';
+      $('s-branch').textContent = (j.currentBranch != null && j.currentBranch >= 0)
+        ? j.currentBranch : '--';
+    } catch { /* fall through; the load() error path will show its own message */ }
+  }
+
+  // -------------------- card rendering --------------------
+  function renderCard(k, idx) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.style.animationDelay = `${idx * 0.07}s`;
+    card.dataset.name = k.name;
+
+    const lastEvt = k.lastEventType || '—';
+    const lastTs  = k.lastEventTs ? new Date(k.lastEventTs).toLocaleDateString() : '—';
+
+    card.innerHTML = `
+      <div class="card-inner">
+        <!-- FRONT -->
+        <div class="face front">
+          <div class="front-header">
+            <span class="id">PERSONNEL · ${String(idx + 1).padStart(3,'0')}</span>
+            <span class="classified">CLASSIFIED</span>
+          </div>
+          <div class="portrait-frame">
+            <span class="corner tl"></span>
+            <span class="corner tr"></span>
+            <span class="corner bl"></span>
+            <span class="corner br"></span>
+            <img alt="${escape(k.name)}" src="${portraitUrlFor(k.name)}">
+          </div>
+          <div class="front-name">${escape(k.name)}</div>
+          <div class="front-sub">last: ${escape(lastEvt)}</div>
+          <div class="front-footer">
+            <span class="stat">EVENTS <span class="v">${k.eventCount ?? 0}</span></span>
+            <span class="stat">UT <span class="v">${escape(fmtUt(k.lastEventUt))}</span></span>
+          </div>
+        </div>
+
+        <!-- BACK -->
+        <div class="face back" data-back>
+          <div class="back-title">
+            <span>MISSION RECORD</span>
+            <span>FILE-${String(idx + 1).padStart(3,'0')}</span>
+          </div>
+          <div class="back-name">${escape(k.name)}</div>
+          <div class="back-loading" data-loading>loading snapshot...</div>
+        </div>
+      </div>
+    `;
+
+    card.addEventListener('click', () => onCardClick(card, k));
+    return card;
+  }
+
+  async function onCardClick(card, k) {
+    const willFlip = !card.classList.contains('flipped');
+    card.classList.toggle('flipped');
+    if (!willFlip) return;
+
+    const back = card.querySelector('[data-back]');
+    const loading = back.querySelector('[data-loading]');
+    if (!loading) return;     // already populated
+
+    try {
+      let snap = snapshotCache.get(k.name);
+      if (!snap) {
+        const r = await fetch('/kerbal/' + encodeURIComponent(k.name), { cache: 'no-store' });
+        if (!r.ok) throw new Error('http ' + r.status);
+        snap = await r.json();
+        snapshotCache.set(k.name, snap);
+      }
+      renderCardBack(back, k, snap);
+    } catch (e) {
+      loading.textContent = 'snapshot fetch failed: ' + e.message;
+    }
+  }
+
+  function renderCardBack(back, k, snap) {
+    const status = deriveStatus(snap);
+    const totalSecs = totalMissionSeconds(snap);
+    const vesselCount = (snap.vesselsServed || []).length;
+    const branchAt = snap.branchAtLastEvent ?? '--';
+
+    const lastEvt = snap.lastEventType || '—';
+    const lastTs = snap.lastEventTs
+      ? new Date(snap.lastEventTs).toLocaleString()
+      : '—';
+
+    const vesselsHtml = (snap.vesselsServed || []).length
+      ? snap.vesselsServed.map(v => {
+          const open = v.toUt == null;
+          const dur = open ? 'aboard' : fmtMissionDays((v.toUt - v.fromUt));
+          const reason = v.reason ? ' · ' + v.reason : '';
+          const pid = (v.vesselPid || '').slice(0, 8);
+          return `<div>· ${escape(pid)} — ${dur}${escape(reason)}</div>`;
+        }).join('')
+      : '<div>no flight history</div>';
+
+    const dataKeys = snap.data ? Object.keys(snap.data) : [];
+    const dataHtml = dataKeys.length
+      ? dataKeys.slice(0, 4).map(k2 => {
+          const v = snap.data[k2];
+          const display = (typeof v === 'object') ? JSON.stringify(v) : v;
+          return `<div>${escape(k2)}: ${escape(display)}</div>`;
+        }).join('')
+      : '';
+
+    back.innerHTML = `
+      <div class="back-title">
+        <span>MISSION RECORD</span>
+        <span>BRANCH ${branchAt}</span>
+      </div>
+      <div class="back-name">${escape(k.name)}</div>
+      <div class="back-stats">
+        <span class="k">Vessels served</span>     <span class="v">${vesselCount}</span>
+        <span class="k">Mission days</span>       <span class="v">${fmtMissionDays(totalSecs)}</span>
+        <span class="k">Total events</span>       <span class="v">${snap.eventCount ?? 0}</span>
+        <span class="k">Last event</span>         <span class="v">${escape(lastEvt)}</span>
+        <span class="k">Last seen</span>          <span class="v">${escape(lastTs)}</span>
+      </div>
+      <div class="back-section">
+        <div class="label">VESSELS</div>
+        <div class="body">${vesselsHtml}</div>
+      </div>
+      ${dataHtml ? `
+        <div class="back-section">
+          <div class="label">SNAPSHOT DATA</div>
+          <div class="body">${dataHtml}</div>
+        </div>
+      ` : ''}
+      <div class="back-status ${status.code}">${status.label}</div>
+    `;
+  }
+
+  // -------------------- load / reload --------------------
+  function showOnly(which) {
+    $('grid').style.display = which === 'grid' ? 'grid' : 'none';
+    $('placeholder').style.display = which === 'empty' ? 'block' : 'none';
+    $('error').style.display = which === 'error' ? 'block' : 'none';
+  }
+
+  async function load() {
+    snapshotCache.clear();
+    showOnly('grid');
+    const grid = $('grid');
+    grid.innerHTML = '';
+
+    try {
+      const r = await fetch('/kerbals.json', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const list = await r.json();
+      $('s-count').textContent = list.length;
+
+      if (!list.length) {
+        showOnly('empty');
+        return;
+      }
+
+      list.forEach((k, i) => grid.appendChild(renderCard(k, i)));
+    } catch (e) {
+      $('error-msg').textContent = e.message;
+      showOnly('error');
+    }
+  }
+
+  // -------------------- controls --------------------
+  $('reload').addEventListener('click', load);
+  $('flip-all').addEventListener('click', () => {
+    document.querySelectorAll('.card').forEach((c) => c.classList.toggle('flipped'));
+  });
+
+  // -------------------- boot --------------------
+  pollHealth();
+  setInterval(pollHealth, 5000);
+  load();
+</script>
+</body>
+</html>

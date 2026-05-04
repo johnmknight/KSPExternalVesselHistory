@@ -1,0 +1,22 @@
+=== STDOUT ===
+  Determining projects to restore...
+  Restored C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\KSPEVH.csproj (in 496 ms).
+  KSPEVH -> C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\bin\Release\KSPEVH.dll
+C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\KSPEVH.csproj(121,5): warning MSB3030: Could not copy the file "C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\..\..\scripts\install-check.bat" because it was not found.
+C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\KSPEVH.csproj(121,5): warning MSB3030: Could not copy the file "C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\..\..\scripts\install-check.ps1" because it was not found.
+  Deployed KSPEVH.dll, MQTTnet.dll, MQTTnet.Extensions.ManagedClient.dll, Newtonsoft.Json.dll + WebRoot to C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program\GameData\KSPEVH
+
+Build succeeded.
+
+C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\KSPEVH.csproj(121,5): warning MSB3030: Could not copy the file "C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\..\..\scripts\install-check.bat" because it was not found.
+C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\KSPEVH.csproj(121,5): warning MSB3030: Could not copy the file "C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH\..\..\scripts\install-check.ps1" because it was not found.
+    2 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.25
+
+
+=== STDERR ===
+
+
+=== EXIT CODE: 0 ===

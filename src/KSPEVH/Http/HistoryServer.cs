@@ -230,41 +230,69 @@ namespace KSPEVH.Http
                     return;
                 }
 
-                if (path == "/health")
-                {
-                    ServeHealth(ctx);
-                    return;
-                }
-
                 if (path == "/stream")
                 {
                     BeginSseStream(ctx);
                     return;
                 }
 
+                if (path == "/saves.json")
+                {
+                    Reply(ctx, 200, "application/json", _store.ToJson(_store.ListSaves()));
+                    return;
+                }
+
+                // Optional /save/<name>/ prefix selects a specific save.
+                // Without prefix we use the active save (or null = empty).
+                string saveFolder = null;
+                if (path.StartsWith("/save/"))
+                {
+                    int second = path.IndexOf('/', 6);
+                    if (second < 0)
+                    {
+                        // /save/<name> with no trailing slash → describe the save itself
+                        string name = path.Substring(6);
+                        var idx = _store.ReadIndex(name);
+                        if (idx == null)
+                            Reply(ctx, 404, "application/json", $"{{\"error\":\"not_found\",\"save\":\"{JsonEscape(name)}\"}}");
+                        else
+                            Reply(ctx, 200, "application/json", _store.ToJson(idx));
+                        return;
+                    }
+                    saveFolder = path.Substring(6, second - 6);
+                    path = path.Substring(second);    // strip "/save/<name>"
+                }
+
+                if (path == "/health")
+                {
+                    ServeHealth(ctx, saveFolder);
+                    return;
+                }
+
                 if (path == "/vessels.json")
                 {
-                    var list = _store.ListVessels();
+                    int? branch = ParseBranch(ctx);
+                    var list = _store.ListVessels(saveFolder);
                     Reply(ctx, 200, "application/json", _store.ToJson(list));
                     return;
                 }
 
                 if (path == "/kerbals.json")
                 {
-                    var list = _store.ListKerbals();
+                    var list = _store.ListKerbals(saveFolder);
                     Reply(ctx, 200, "application/json", _store.ToJson(list));
                     return;
                 }
 
                 if (path.StartsWith("/vessel/"))
                 {
-                    HandleVesselRoute(ctx, path);
+                    HandleVesselRoute(ctx, path, saveFolder);
                     return;
                 }
 
                 if (path.StartsWith("/kerbal/"))
                 {
-                    HandleKerbalRoute(ctx, path);
+                    HandleKerbalRoute(ctx, path, saveFolder);
                     return;
                 }
 
@@ -273,9 +301,11 @@ namespace KSPEVH.Http
             }
             catch (Exception ex)
             {
+                // Full ToString includes InnerException + stack trace, which
+                // we need to diagnose static-cctor failures (TypeInitializationException
+                // hides the real cause in InnerException).
                 Debug.LogError(
-                    $"{KSPEVHPlugin.LogPrefix} HistoryServer.HandleRequest failed: " +
-                    $"{ex.GetType().Name}: {ex.Message}");
+                    $"{KSPEVHPlugin.LogPrefix} HistoryServer.HandleRequest failed: {ex}");
                 try { ctx.Response.StatusCode = 500; ctx.Response.OutputStream.Close(); } catch { }
             }
         }
@@ -313,9 +343,10 @@ namespace KSPEVH.Http
             Reply(ctx, 200, "text/html; charset=utf-8", fallback);
         }
 
-        private void ServeHealth(HttpListenerContext ctx)
+        private void ServeHealth(HttpListenerContext ctx, string saveFolder)
         {
-            var stats = _store.GetStats();
+            var stats = _store.GetStats(saveFolder);
+            string save = saveFolder ?? _store.CurrentSave;
             var payload = new HealthPayload
             {
                 name = "KSPEVH",
@@ -323,6 +354,10 @@ namespace KSPEVH.Http
                 status = "ok",
                 uptimeSeconds = (int)(DateTime.UtcNow - _startedAt).TotalSeconds,
                 mqttConnected = MqttConnectionProbe?.Invoke() ?? false,
+                currentSave = save,
+                currentBranch = (save != null && save == _store.CurrentSave)
+                    ? _store.CurrentBranch
+                    : (_store.ReadIndex(save)?.currentBranch ?? -1),
                 vesselsTracked = stats.vesselsTracked,
                 kerbalsTracked = stats.kerbalsTracked,
                 sseSubscribers = SubscriberCount,
@@ -330,11 +365,11 @@ namespace KSPEVH.Http
             Reply(ctx, 200, "application/json", _store.ToJson(payload));
         }
 
-        private void HandleVesselRoute(HttpListenerContext ctx, string path)
+        private void HandleVesselRoute(HttpListenerContext ctx, string path, string saveFolder)
         {
             // /vessel/<pid>             → snapshot
-            // /vessel/<pid>/events      → recent N (JSON array)
-            // /vessel/<pid>/events.jsonl → raw JSONL stream
+            // /vessel/<pid>/events      → recent N (JSON array, ?branch=N filter, ?limit=N)
+            // /vessel/<pid>/events.jsonl → raw JSONL stream (all branches)
             string[] parts = path.TrimStart('/').Split('/');
             if (parts.Length < 2 || string.IsNullOrEmpty(parts[1]))
             {
@@ -346,7 +381,7 @@ namespace KSPEVH.Http
 
             if (sub == "")
             {
-                string json = _store.ReadVesselSnapshotJson(pid);
+                string json = _store.ReadVesselSnapshotJson(pid, saveFolder);
                 if (json == null)
                 {
                     Reply(ctx, 404, "application/json",
@@ -360,14 +395,15 @@ namespace KSPEVH.Http
             if (sub == "events")
             {
                 int limit = ParseLimit(ctx, _settings.RecentEventsCount);
-                var events = _store.ReadVesselEvents(pid, limit);
+                int? branch = ParseBranch(ctx);
+                var events = _store.ReadVesselEvents(pid, limit, saveFolder, branch);
                 Reply(ctx, 200, "application/json", _store.ToJson(events));
                 return;
             }
 
             if (sub == "events.jsonl")
             {
-                string fp = _store.GetVesselEventsPath(pid);
+                string fp = _store.GetVesselEventsPath(pid, saveFolder);
                 if (fp == null)
                 {
                     Reply(ctx, 404, "application/x-ndjson", "");
@@ -381,8 +417,13 @@ namespace KSPEVH.Http
                 $"{{\"error\":\"not_found\",\"path\":\"{JsonEscape(path)}\"}}");
         }
 
-        private void HandleKerbalRoute(HttpListenerContext ctx, string path)
+        private void HandleKerbalRoute(HttpListenerContext ctx, string path, string saveFolder)
         {
+            // /kerbal/<name>             → snapshot
+            // /kerbal/<name>/events      → recent N
+            // /kerbal/<name>/events.jsonl → raw JSONL stream
+            // /kerbal/<name>/full         → server-side join of own log + each
+            //                               served vessel's slice (UT-ordered)
             string[] parts = path.TrimStart('/').Split('/');
             if (parts.Length < 2 || string.IsNullOrEmpty(parts[1]))
             {
@@ -394,7 +435,7 @@ namespace KSPEVH.Http
 
             if (sub == "")
             {
-                string json = _store.ReadKerbalSnapshotJson(name);
+                string json = _store.ReadKerbalSnapshotJson(name, saveFolder);
                 if (json == null)
                 {
                     Reply(ctx, 404, "application/json",
@@ -408,14 +449,15 @@ namespace KSPEVH.Http
             if (sub == "events")
             {
                 int limit = ParseLimit(ctx, _settings.RecentEventsCount);
-                var events = _store.ReadKerbalEvents(name, limit);
+                int? branch = ParseBranch(ctx);
+                var events = _store.ReadKerbalEvents(name, limit, saveFolder, branch);
                 Reply(ctx, 200, "application/json", _store.ToJson(events));
                 return;
             }
 
             if (sub == "events.jsonl")
             {
-                string fp = _store.GetKerbalEventsPath(name);
+                string fp = _store.GetKerbalEventsPath(name, saveFolder);
                 if (fp == null)
                 {
                     Reply(ctx, 404, "application/x-ndjson", "");
@@ -425,8 +467,25 @@ namespace KSPEVH.Http
                 return;
             }
 
+            if (sub == "full")
+            {
+                int? branch = ParseBranch(ctx);
+                var combined = _store.ReadKerbalFullCareer(name, saveFolder, branch);
+                Reply(ctx, 200, "application/json", _store.ToJson(combined));
+                return;
+            }
+
             Reply(ctx, 404, "application/json",
                 $"{{\"error\":\"not_found\",\"path\":\"{JsonEscape(path)}\"}}");
+        }
+
+        private static int? ParseBranch(HttpListenerContext ctx)
+        {
+            string v = ctx.Request.QueryString.Get("branch");
+            if (string.IsNullOrEmpty(v)) return null;
+            if (v == "all") return null;
+            if (int.TryParse(v, out int n)) return n;
+            return null;
         }
 
         // ----------------------------------------------------------------
@@ -567,6 +626,8 @@ namespace KSPEVH.Http
             public string status;
             public int uptimeSeconds;
             public bool mqttConnected;
+            public string currentSave;     // null until a save is loaded
+            public int currentBranch;      // -1 if no save
             public int vesselsTracked;
             public int kerbalsTracked;
             public int sseSubscribers;

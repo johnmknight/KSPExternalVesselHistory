@@ -1,0 +1,10 @@
+Source: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\net45\Newtonsoft.Json.dll
+Destination: C:\Users\john_\dev\KSPExternalVesselHistory\lib\Newtonsoft.Json.dll
+Source exists: True
+VERBOSE: Performing the operation "Copy File" on target "Item: 
+C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\net45\Newtonsoft.Json.dll Destination: 
+C:\Users\john_\dev\KSPExternalVesselHistory\lib\Newtonsoft.Json.dll".
+
+Destination exists: True
+Size: 695.3KB
+Full path: C:\Users\john_\dev\KSPExternalVesselHistory\lib\Newtonsoft.Json.dll

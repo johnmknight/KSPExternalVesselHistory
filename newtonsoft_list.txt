@@ -1,0 +1,11 @@
+Searching for Newtonsoft.Json.dll files in: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib
+
+Found 8 DLL(s):
+  Framework: net20 | Size: 567.3KB | Path: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\net20\Newtonsoft.Json.dll
+  Framework: net35 | Size: 503.8KB | Path: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\net35\Newtonsoft.Json.dll
+  Framework: net40 | Size: 571.3KB | Path: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\net40\Newtonsoft.Json.dll
+  Framework: net45 | Size: 695.3KB | Path: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\net45\Newtonsoft.Json.dll
+  Framework: net6.0 | Size: 695.8KB | Path: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\net6.0\Newtonsoft.Json.dll
+  Framework: netstandard1.0 | Size: 664.8KB | Path: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\netstandard1.0\Newtonsoft.Json.dll
+  Framework: netstandard1.3 | Size: 683.3KB | Path: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\netstandard1.3\Newtonsoft.Json.dll
+  Framework: netstandard2.0 | Size: 688.8KB | Path: C:\Users\john_\.nuget\packages\newtonsoft.json\13.0.3\lib\netstandard2.0\Newtonsoft.Json.dll

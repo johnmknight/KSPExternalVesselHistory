@@ -5,7 +5,6 @@ using MQTTnet;
 using MQTTnet.Client;
 using MQTTnet.Extensions.ManagedClient;
 using MQTTnet.Protocol;
-using Newtonsoft.Json;
 using UnityEngine;
 
 namespace KSPEVH.Mqtt
@@ -141,7 +140,7 @@ namespace KSPEVH.Mqtt
         public void PublishEvent(EventEntry entry)
         {
             if (_client == null || entry == null) return;
-            string json = JsonConvert.SerializeObject(entry, Formatting.None);
+            string json = JsonAdapter.Serialize(entry);
             Publish("event", json, retain: false);
         }
 
@@ -154,7 +153,7 @@ namespace KSPEVH.Mqtt
         public void PublishVesselSnapshot(string vesselPid, object snapshot)
         {
             if (_client == null || string.IsNullOrEmpty(vesselPid)) return;
-            string json = JsonConvert.SerializeObject(snapshot, Formatting.None);
+            string json = JsonAdapter.Serialize(snapshot);
             Publish($"vessel/{vesselPid}/snapshot", json, retain: true);
         }
 
@@ -162,7 +161,7 @@ namespace KSPEVH.Mqtt
         public void PublishVesselRecent(string vesselPid, object recent)
         {
             if (_client == null || string.IsNullOrEmpty(vesselPid)) return;
-            string json = JsonConvert.SerializeObject(recent, Formatting.None);
+            string json = JsonAdapter.Serialize(recent);
             Publish($"vessel/{vesselPid}/recent", json, retain: true);
         }
 
@@ -170,7 +169,7 @@ namespace KSPEVH.Mqtt
         public void PublishKerbalSnapshot(string kerbalName, object snapshot)
         {
             if (_client == null || string.IsNullOrEmpty(kerbalName)) return;
-            string json = JsonConvert.SerializeObject(snapshot, Formatting.None);
+            string json = JsonAdapter.Serialize(snapshot);
             Publish($"kerbal/{Uri.EscapeDataString(kerbalName)}/snapshot", json, retain: true);
         }
 
@@ -178,7 +177,7 @@ namespace KSPEVH.Mqtt
         public void PublishKerbalRecent(string kerbalName, object recent)
         {
             if (_client == null || string.IsNullOrEmpty(kerbalName)) return;
-            string json = JsonConvert.SerializeObject(recent, Formatting.None);
+            string json = JsonAdapter.Serialize(recent);
             Publish($"kerbal/{Uri.EscapeDataString(kerbalName)}/recent", json, retain: true);
         }
 

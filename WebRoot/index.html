@@ -269,6 +269,8 @@
     <div class="stat"><span class="led" id="led-http"></span>HTTP <span class="v" id="s-version">--</span></div>
     <div class="stat"><span class="led" id="led-mqtt"></span>MQTT <span class="v" id="s-mqtt">--</span></div>
     <div class="stat"><span class="led" id="led-sse"></span>SSE <span class="v" id="s-sse">--</span></div>
+    <div class="stat">SAVE <span class="v" id="s-save">--</span></div>
+    <div class="stat">BRANCH <span class="v" id="s-branch">--</span></div>
     <div class="stat">UPTIME <span class="v" id="s-uptime">--</span></div>
     <div class="stat">VESSELS <span class="v" id="s-vessels">--</span></div>
     <div class="stat">KERBALS <span class="v" id="s-kerbals">--</span></div>
@@ -382,6 +384,8 @@
       $('s-version').textContent = j.version || '--';
       $('s-mqtt').textContent = j.mqttConnected ? 'CONN' : 'DOWN';
       $('s-mqtt').className = 'v ' + (j.mqttConnected ? 'good' : 'bad');
+      $('s-save').textContent = j.currentSave || '--';
+      $('s-branch').textContent = (j.currentBranch != null && j.currentBranch >= 0) ? j.currentBranch : '--';
       $('s-uptime').textContent = fmtUptime(j.uptimeSeconds);
       $('s-vessels').textContent = j.vesselsTracked ?? '--';
       $('s-kerbals').textContent = j.kerbalsTracked ?? '--';

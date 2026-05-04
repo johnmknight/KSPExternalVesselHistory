@@ -31,7 +31,7 @@ namespace KSPEVH
     public class KSPEVHPlugin : MonoBehaviour
     {
         /// <summary>Human-readable plugin version. Update on each release.</summary>
-        public const string Version = "0.1.0";
+        public const string Version = "0.2.0";
 
         /// <summary>
         /// Prefix used in every log line this plugin emits, so they are

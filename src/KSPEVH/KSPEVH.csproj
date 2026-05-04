@@ -21,9 +21,9 @@
     <AssemblyName>KSPEVH</AssemblyName>
     <RootNamespace>KSPEVH</RootNamespace>
     <LangVersion>7.3</LangVersion>
-    <Version>0.1.0</Version>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.0</FileVersion>
+    <Version>0.2.0</Version>
+    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <FileVersion>0.2.0.0</FileVersion>
     <Company>John M. Knight</Company>
     <Product>KSPExternalVesselHistory</Product>
     <Copyright>Copyright (c) 2026 John M. Knight</Copyright>
@@ -47,17 +47,16 @@
     support .NET Framework. net471 consumes the package's net461 build,
     which has zero runtime dependencies.
 
-    Newtonsoft.Json 13.0.3 - the last version supporting .NET Framework
-    4.7.1 cleanly. Bundled (Private=true via default PackageReference
-    behaviour) since KSP does NOT ship Newtonsoft.Json, only Unity's
-    JsonUtility, which can't serialise Dictionary&lt;string, object&gt;
-    (the shape KSPEVH events need). The bundled DLL is ~720 KB; trade-off
-    accepted for a clean polymorphic JSON pipeline.
+    JSON: KSPEVH embeds MiniJSON in History/MiniJson.cs (Calvin Rien, 2013,
+    MIT). Newtonsoft.Json was tried but its JsonWriter static cctor
+    requires System.Runtime.Serialization v4.0.0.0 which Unity 2019.4's
+    Mono cannot resolve, throwing TypeInitializationException on every
+    serialize call. MiniJSON has zero external dependencies, so the
+    problem cannot recur regardless of Mono/Unity version.
   -->
   <ItemGroup>
     <PackageReference Include="MQTTnet" Version="4.3.7.1207" />
     <PackageReference Include="MQTTnet.Extensions.ManagedClient" Version="4.3.7.1207" />
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
 
   <!--

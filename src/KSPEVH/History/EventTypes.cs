@@ -173,13 +173,69 @@ namespace KSPEVH.History
         /// <summary>
         /// Event-specific payload. Free-form key/value pairs;
         /// shape varies by <see cref="type"/>. Serialised by
-        /// Newtonsoft.Json so nested objects and arrays are fine.
-        ///
-        /// JsonUtility cannot serialise this structure (no
-        /// dictionary support); we use Newtonsoft.Json everywhere
-        /// in KSPEVH instead. KSP ships Newtonsoft.Json.dll, so no
-        /// extra runtime dependency.
+        /// MiniJSON (embedded in this assembly) so nested objects
+        /// and arrays are fine.
         /// </summary>
         public Dictionary<string, object> data = new Dictionary<string, object>();
+
+        /// <summary>
+        /// Branch identifier within the active save. Increments each
+        /// time the player reloads, reverts, or quickloads. Branch 0
+        /// is the original timeline. Snapshots only reflect events
+        /// from the current branch; older-branch events stay in the
+        /// JSONL file forever (append-only) but are filtered out of
+        /// snapshot state.
+        /// </summary>
+        public int branch;
+
+        /// <summary>
+        /// Which logs received this event:
+        /// <list type="bullet">
+        ///   <item><c>"vessel"</c> — vessel-state events (filed only to vessel JSONL).</item>
+        ///   <item><c>"crew"</c> — kerbal-only events (filed only to kerbal JSONL).</item>
+        ///   <item><c>"transition"</c> — board / EVA / transfer / death / recovered.
+        ///     Filed to both vessel JSONL and the affected kerbal's JSONL with
+        ///     identical content.</item>
+        /// </list>
+        /// The path the entry lives in implies category, but stamping it on the
+        /// entry makes raw-JSONL forensics unambiguous.
+        /// </summary>
+        public string category;
+    }
+
+    /// <summary>One entry in a vessel's crewHistory: which kerbal was aboard, when.</summary>
+    [Serializable]
+    public class CrewHistoryEntry
+    {
+        public string name;
+        public double fromUt;
+        /// <summary>UT when the kerbal left this vessel. Null = currently aboard.</summary>
+        public double? toUt;
+        /// <summary>How they left: "eva", "transferred", "recovered", "died", "destroyed". Null while still aboard.</summary>
+        public string reason;
+    }
+
+    /// <summary>One entry in a kerbal's vesselsServed: which vessel they were on, when.</summary>
+    [Serializable]
+    public class VesselServedEntry
+    {
+        public string vesselPid;
+        public double fromUt;
+        /// <summary>UT when the kerbal left. Null = currently aboard.</summary>
+        public double? toUt;
+        public string reason;
+    }
+
+    /// <summary>One entry in IndexFile.branches: when a branch started, why.</summary>
+    [Serializable]
+    public class BranchRecord
+    {
+        public int id;
+        /// <summary>Real wall-clock UTC ISO 8601 when the branch started.</summary>
+        public string startedAt;
+        /// <summary>UT of the first event recorded on this branch (filled in lazily; -1 = no events yet).</summary>
+        public double startedAtUt = -1.0;
+        /// <summary>Why the branch started: "initial", "game_state_load", "ut_rollback_inferred".</summary>
+        public string reason;
     }
 }

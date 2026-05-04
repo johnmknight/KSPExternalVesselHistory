@@ -10,20 +10,18 @@ namespace KSPEVH.History
     /// Hooks KSP's <c>GameEvents</c> API and converts each callback
     /// into an <see cref="EventEntry"/> filed via
     /// <see cref="JournalStore"/> and published over
-    /// <see cref="MqttBridge"/>.
+    /// <see cref="MqttBridge"/> + <see cref="HistoryServer"/> SSE.
     ///
-    /// One method per hook keeps the call sites narrow and makes
-    /// each event handler easy to test in isolation. Every handler
-    /// is wrapped so a thrown exception in one captures cannot
-    /// disable the rest of the tracker.
+    /// <para>Save + branch awareness:</para> hooks <c>onGameStateLoad</c>
+    /// to (a) call <see cref="JournalStore.SwitchSave"/> when the active
+    /// save folder changes, or (b) call <see cref="JournalStore.BumpBranch"/>
+    /// when the same save reloads (quickload, revert).
     ///
-    /// Hooks are registered in <see cref="RegisterHooks"/> and
-    /// must be unregistered in <see cref="UnregisterHooks"/> to
-    /// prevent leaks across game shutdown / reload cycles.
-    ///
-    /// **Coverage in this skeleton is partial** — the highest-value
-    /// events have handlers; the rest are stubbed with TODO comments
-    /// to fill in across follow-up sessions.
+    /// <para>Categorization:</para> every emitted event carries a
+    /// <see cref="EventEntry.category"/> field of <c>"vessel"</c>,
+    /// <c>"crew"</c>, or <c>"transition"</c>, telling
+    /// <see cref="JournalStore.Append"/> which logs to file the event into
+    /// and whether to update crew-history bookkeeping.
     /// </summary>
     public class EventTracker
     {
@@ -32,10 +30,14 @@ namespace KSPEVH.History
         private readonly MqttBridge _bridge;
         private readonly HistoryServer _server;
 
-        // Track our own subscription state so we never double-register
-        // (Unity's lifecycle can be surprising) or unhook something we
-        // never hooked.
+        // Track our own subscription state so we never double-register or
+        // unhook something we never hooked.
         private bool _registered;
+
+        // Last-known active save. Set by OnGameStateLoad — used to decide
+        // between "save switch" (call SwitchSave) and "same-save reload"
+        // (call BumpBranch).
+        private string _lastKnownSave;
 
         public EventTracker(Settings settings, JournalStore store, MqttBridge bridge, HistoryServer server)
         {
@@ -49,6 +51,9 @@ namespace KSPEVH.History
         public void RegisterHooks()
         {
             if (_registered) return;
+
+            // Save + branch tracking.
+            GameEvents.onGameStateLoad.Add(OnGameStateLoad);
 
             // Vessel lifecycle.
             GameEvents.onVesselCreate.Add(OnVesselCreate);
@@ -69,20 +74,20 @@ namespace KSPEVH.History
             // Career milestones (only fires in Career mode).
             GameEvents.OnProgressComplete.Add(OnProgressComplete);
 
-            // TODO follow-up sessions:
-            //   * onPartCouple / onPartUndock - lineage graph
-            //   * onScienceReceived - science_collected events
-            //   * KerbalRoster.* - level changes
-            //   * onVesselRename - vessel_renamed events
-
             _registered = true;
             Debug.Log($"{KSPEVHPlugin.LogPrefix} EventTracker hooks registered");
+
+            // If a save is already loaded when the plugin starts, fast-forward.
+            if (!string.IsNullOrEmpty(HighLogic.SaveFolder))
+                SwitchOrBumpForSave(HighLogic.SaveFolder, fromHook: false);
         }
 
         /// <summary>Unhook everything; safe to call multiple times.</summary>
         public void UnregisterHooks()
         {
             if (!_registered) return;
+
+            GameEvents.onGameStateLoad.Remove(OnGameStateLoad);
 
             GameEvents.onVesselCreate.Remove(OnVesselCreate);
             GameEvents.onVesselWillDestroy.Remove(OnVesselWillDestroy);
@@ -105,71 +110,112 @@ namespace KSPEVH.History
         }
 
         // ----------------------------------------------------------------
-        // Vessel hooks
+        // Save + branch tracking
         // ----------------------------------------------------------------
 
-        private void OnVesselCreate(Vessel v) => SafeRecord("vessel_create", v, () =>
+        // onGameStateLoad fires for: initial save load from main menu,
+        // quickload (F9), revert-to-launch, revert-to-VAB/SC, scene reload.
+        private void OnGameStateLoad(ConfigNode node)
+        {
+            string save = HighLogic.SaveFolder;
+            if (string.IsNullOrEmpty(save)) return;
+            SwitchOrBumpForSave(save, fromHook: true);
+        }
+
+        private void SwitchOrBumpForSave(string save, bool fromHook)
+        {
+            if (string.IsNullOrEmpty(save)) return;
+            if (_lastKnownSave != save)
+            {
+                // First time this session we've seen this save loaded —
+                // switch the journal store to its directory tree.
+                _store.SwitchSave(save);
+                _lastKnownSave = save;
+            }
+            else if (fromHook)
+            {
+                // Same save reloaded → bump branch.
+                _store.BumpBranch("game_state_load");
+            }
+        }
+
+        // ----------------------------------------------------------------
+        // Vessel hooks (category = "vessel" unless they end the vessel)
+        // ----------------------------------------------------------------
+
+        private void OnVesselCreate(Vessel v) => SafeRecord("vessel_create", () =>
         {
             var e = NewEvent(EventTypes.VesselObserved, v);
             e.data["name"] = v?.vesselName ?? "";
             e.data["type"] = v?.vesselType.ToString() ?? "";
             e.data["situation"] = v?.situation.ToString() ?? "";
             e.data["body"] = v?.mainBody?.bodyName ?? "";
+            AddVesselCrew(e, v);
+            e.category = "vessel";
             return e;
         });
 
-        private void OnVesselWillDestroy(Vessel v) => SafeRecord("vessel_destroy", v, () =>
+        private void OnVesselWillDestroy(Vessel v) => SafeRecord("vessel_destroy", () =>
         {
             var e = NewEvent(EventTypes.VesselDestroyed, v);
             e.data["name"] = v?.vesselName ?? "";
             e.data["body"] = v?.mainBody?.bodyName ?? "";
+            AddVesselCrew(e, v);
+            // If crew aboard at destruction, this is a transition for them too
+            // (they go from "aboard" to "no longer aboard"). Otherwise pure vessel.
+            e.category = (e.crew.Count > 0) ? "transition" : "vessel";
             return e;
         });
 
-        private void OnLaunch(EventReport r) => SafeRecord("launch", FlightGlobals.ActiveVessel, () =>
+        private void OnLaunch(EventReport r) => SafeRecord("launch", () =>
         {
             var v = FlightGlobals.ActiveVessel;
             var e = NewEvent(EventTypes.VesselLaunched, v);
             e.data["name"] = v?.vesselName ?? "";
             e.data["body"] = v?.mainBody?.bodyName ?? "";
             e.data["launchSite"] = v?.landedAt ?? "";
+            AddVesselCrew(e, v);
+            e.category = "vessel";
             return e;
         });
 
         private void OnVesselSituationChange(GameEvents.HostedFromToAction<Vessel, Vessel.Situations> a) =>
-            // a is a struct, so a itself can't be null; only a.host can.
-            SafeRecord("situation_change", a.host, () =>
+            SafeRecord("situation_change", () =>
             {
                 var e = NewEvent(EventTypes.VesselSituationChanged, a.host);
                 e.data["from"] = a.from.ToString();
                 e.data["to"] = a.to.ToString();
                 e.data["body"] = a.host?.mainBody?.bodyName ?? "";
+                AddVesselCrew(e, a.host);
+                e.category = "vessel";
                 return e;
             });
 
         private void OnVesselSoiChanged(GameEvents.HostedFromToAction<Vessel, CelestialBody> a) =>
-            SafeRecord("soi_change", a.host, () =>
+            SafeRecord("soi_change", () =>
             {
                 var e = NewEvent(EventTypes.VesselSoiChanged, a.host);
                 e.data["fromBody"] = a.from?.bodyName ?? "";
                 e.data["toBody"] = a.to?.bodyName ?? "";
+                AddVesselCrew(e, a.host);
+                e.category = "vessel";
                 return e;
             });
 
         private void OnStageActivate(int stage) =>
-            SafeRecord("stage_activate", FlightGlobals.ActiveVessel, () =>
+            SafeRecord("stage_activate", () =>
             {
                 var v = FlightGlobals.ActiveVessel;
                 var e = NewEvent(EventTypes.VesselStageActivated, v);
                 e.data["stage"] = stage;
+                AddVesselCrew(e, v);
+                e.category = "vessel";
                 return e;
             });
 
         private void OnVesselRecovered(ProtoVessel pv, bool quick) =>
-            SafeRecord("vessel_recovered", null, () =>
+            SafeRecord("vessel_recovered", () =>
             {
-                // ProtoVessel-only event - no live Vessel reference.
-                // Build the event by hand from ProtoVessel fields.
                 var e = new EventEntry
                 {
                     ut = Planetarium.GetUniversalTime(),
@@ -185,27 +231,31 @@ namespace KSPEVH.History
                     foreach (var k in pv.GetVesselCrew())
                         if (k != null) e.crew.Add(k.name);
                 }
+                // Recovery of a crewed vessel ends every aboard kerbal's
+                // tenure on it — that's a transition for them.
+                e.category = (e.crew.Count > 0) ? "transition" : "vessel";
                 return e;
             });
 
         private void OnCrash(EventReport r) =>
-            SafeRecord("crash", r?.origin?.vessel, () =>
+            SafeRecord("crash", () =>
             {
                 var v = r?.origin?.vessel;
                 var e = NewEvent(EventTypes.VesselCrashed, v);
                 e.data["partName"] = r?.origin?.partName ?? "";
                 e.data["body"] = v?.mainBody?.bodyName ?? "";
                 e.data["altitude"] = v?.altitude ?? 0;
+                AddVesselCrew(e, v);
+                e.category = (e.crew.Count > 0) ? "transition" : "vessel";
                 return e;
             });
 
         // ----------------------------------------------------------------
-        // Crew hooks
+        // Crew hooks (category = "transition" — both vessel + kerbal logs)
         // ----------------------------------------------------------------
 
         private void OnCrewBoardVessel(GameEvents.FromToAction<Part, Part> a) =>
-            // a is a struct; a.from / a.to are Part references that can be null.
-            SafeRecord("crew_board", a.to?.vessel, () =>
+            SafeRecord("crew_board", () =>
             {
                 var v = a.to?.vessel;
                 var e = NewEvent(EventTypes.KerbalBoarded, v);
@@ -214,11 +264,12 @@ namespace KSPEVH.History
                         if (k != null) e.crew.Add(k.name);
                 e.data["fromPart"] = a.from?.name ?? "";
                 e.data["toPart"] = a.to?.name ?? "";
+                e.category = "transition";
                 return e;
             });
 
         private void OnCrewOnEva(GameEvents.FromToAction<Part, Part> a) =>
-            SafeRecord("crew_eva", a.from?.vessel, () =>
+            SafeRecord("crew_eva", () =>
             {
                 var v = a.from?.vessel;
                 var e = NewEvent(EventTypes.KerbalEva, v);
@@ -227,11 +278,12 @@ namespace KSPEVH.History
                         if (k != null) e.crew.Add(k.name);
                 e.data["fromPart"] = a.from?.name ?? "";
                 e.data["body"] = v?.mainBody?.bodyName ?? "";
+                e.category = "transition";
                 return e;
             });
 
         private void OnCrewKilled(EventReport r) =>
-            SafeRecord("crew_killed", r?.origin?.vessel, () =>
+            SafeRecord("crew_killed", () =>
             {
                 var v = r?.origin?.vessel;
                 var e = NewEvent(EventTypes.KerbalDied, v);
@@ -240,31 +292,30 @@ namespace KSPEVH.History
                 if (r?.origin?.protoModuleCrew != null)
                     foreach (var k in r.origin.protoModuleCrew)
                         if (k != null) e.crew.Add(k.name);
+                e.category = "transition";
                 return e;
             });
 
         private void OnCrewTransferred(GameEvents.HostedFromToAction<ProtoCrewMember, Part> a) =>
-            SafeRecord("crew_transfer", a.to?.vessel, () =>
+            SafeRecord("crew_transfer", () =>
             {
                 var v = a.to?.vessel;
                 var e = NewEvent(EventTypes.KerbalTransferred, v);
                 if (a.host != null) e.crew.Add(a.host.name);
                 e.data["fromPart"] = a.from?.name ?? "";
                 e.data["toPart"] = a.to?.name ?? "";
+                e.category = "transition";
                 return e;
             });
 
         // ----------------------------------------------------------------
-        // Career hooks
+        // Career hooks (no vessel/kerbal subject — category = "vessel" so
+        // it lands in a save-scoped log; refine later if needed)
         // ----------------------------------------------------------------
 
         private void OnProgressComplete(ProgressNode node) =>
-            SafeRecord("progress_complete", null, () =>
+            SafeRecord("progress_complete", () =>
             {
-                // ProgressTracking nodes are not vessel- or
-                // kerbal-bound directly. Subclasses (KSPAchievements.*)
-                // sometimes carry vessel/kerbal references; those
-                // refinements ship in a future patch.
                 var e = new EventEntry
                 {
                     ut = Planetarium.GetUniversalTime(),
@@ -272,7 +323,8 @@ namespace KSPEVH.History
                     type = EventTypes.ProgressCompleted,
                 };
                 e.data["nodeId"] = node?.Id ?? "";
-                e.data["descreet"] = node?.IsReached ?? false;
+                e.data["reached"] = node?.IsReached ?? false;
+                e.category = "vessel";
                 return e;
             });
 
@@ -280,9 +332,6 @@ namespace KSPEVH.History
         // Internals
         // ----------------------------------------------------------------
 
-        // Build a partially-populated EventEntry seeded with a vessel's
-        // identity. Each hook fills in event-specific data fields after
-        // calling this.
         private EventEntry NewEvent(string type, Vessel v)
         {
             return new EventEntry
@@ -295,10 +344,25 @@ namespace KSPEVH.History
             };
         }
 
-        // Wraps a hook in try/catch + null-guard so a single misbehaving
-        // event capture cannot kill the tracker. Logs failures with
-        // enough context to find the offending hook.
-        private void SafeRecord(string label, Vessel _v, Func<EventEntry> build)
+        // Populate entry.crew with every kerbal currently aboard the vessel.
+        // Vessel-state events use this so kerbals appear the moment their
+        // ship is observed, not only when they EVA.
+        private static void AddVesselCrew(EventEntry e, Vessel v)
+        {
+            if (e == null || v == null) return;
+            try
+            {
+                var roster = v.GetVesselCrew();
+                if (roster == null) return;
+                foreach (var k in roster)
+                    if (k != null && !string.IsNullOrEmpty(k.name)) e.crew.Add(k.name);
+            }
+            catch { /* GetVesselCrew can throw on partially-loaded vessels */ }
+        }
+
+        // Wrap a hook in try/catch so a single misbehaving capture cannot
+        // disable the rest of the tracker. Logs failures with context.
+        private void SafeRecord(string label, Func<EventEntry> build)
         {
             try
             {

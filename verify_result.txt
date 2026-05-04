@@ -1,0 +1,11 @@
+DLL Path: C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program\GameData\KSPEVH\Plugins\Newtonsoft.Json.dll
+Exists: True
+
+File size: 695.3 KB (0.68 MB)
+
+FileVersion: 13.0.3.27908
+ProductVersion: 13.0.3+0a2e291c0d9c0c7675d445703e51750363a549ef
+ProductName: Json.NET
+
+Expected: net45 build (695.3 KB)
+Status: PASS

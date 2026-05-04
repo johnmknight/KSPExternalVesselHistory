@@ -1,0 +1,122 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    KSPEVH (KSPExternalVesselHistory) plugin build configuration.
+
+    Sister project to KSPBridge (live MQTT telemetry) and KSPEVU
+    (vessel geometry export). KSPEVH captures vessel and kerbal
+    history events, persists them as JSONL journals, and exposes
+    them over MQTT and HTTP for external consumers.
+
+    Targets .NET Framework 4.7.1 because KSP 1.12.5 runs on Unity
+    2019.4 LTS, which uses a Mono runtime compatible with .NET
+    Framework 4.7.1. Newer .NET versions will not load inside KSP.
+
+    LangVersion pinned to 7.3 - last fully-supported version on
+    .NET Framework 4.7.1 without polyfills.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net471</TargetFramework>
+    <AssemblyName>KSPEVH</AssemblyName>
+    <RootNamespace>KSPEVH</RootNamespace>
+    <LangVersion>7.3</LangVersion>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <Company>John M. Knight</Company>
+    <Product>KSPExternalVesselHistory</Product>
+    <Copyright>Copyright (c) 2026 John M. Knight</Copyright>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <DebugType>portable</DebugType>
+  </PropertyGroup>
+
+  <!-- KSP install location and derived paths. Override KSPRoot via env var
+       or a Directory.Build.props next to the sln if your install is elsewhere. -->
+  <PropertyGroup>
+    <KSPRoot Condition="'$(KSPRoot)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program</KSPRoot>
+    <KSPManaged>$(KSPRoot)\KSP_x64_Data\Managed</KSPManaged>
+    <KSPGameData>$(KSPRoot)\GameData\KSPEVH</KSPGameData>
+  </PropertyGroup>
+
+  <!--
+    NuGet package references.
+
+    MQTTnet 4.3.7.1207 is the last 4.x release and the last version to
+    support .NET Framework. net471 consumes the package's net461 build,
+    which has zero runtime dependencies.
+
+    Newtonsoft.Json 13.0.3 - the last version supporting .NET Framework
+    4.7.1 cleanly. Bundled (Private=true via default PackageReference
+    behaviour) since KSP does NOT ship Newtonsoft.Json, only Unity's
+    JsonUtility, which can't serialise Dictionary&lt;string, object&gt;
+    (the shape KSPEVH events need). The bundled DLL is ~720 KB; trade-off
+    accepted for a clean polymorphic JSON pipeline.
+  -->
+  <ItemGroup>
+    <PackageReference Include="MQTTnet" Version="4.3.7.1207" />
+    <PackageReference Include="MQTTnet.Extensions.ManagedClient" Version="4.3.7.1207" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+  <!--
+    KSP's own assemblies. Private=false (CopyLocal=false) so they are NOT
+    copied into our build output - at runtime the game's own copies are loaded.
+  -->
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(KSPManaged)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp-firstpass">
+      <HintPath>$(KSPManaged)\Assembly-CSharp-firstpass.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine">
+      <HintPath>$(KSPManaged)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(KSPManaged)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.PhysicsModule">
+      <HintPath>$(KSPManaged)\UnityEngine.PhysicsModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!--
+    Post-build deploy. Mirrors the layout shipped in the release zip so a
+    developer building from source ends up with the same files a user has
+    after extracting the zip.
+
+    Always-overwrite: DLLs, KSPEVH.version, install-check scripts, LICENSE,
+    third-party notices.
+    Copy-only-if-missing: Settings.cfg, so user customisations survive
+    rebuilds. To force a reset, delete Settings.cfg from the KSP install
+    before building.
+  -->
+  <Target Name="DeployToKSP" AfterTargets="Build">
+    <ItemGroup>
+      <DeployDlls Include="$(OutputPath)*.dll" />
+      <DeployVersion Include="$(MSBuildProjectDirectory)\..\..\GameData\KSPEVH\KSPEVH.version" />
+      <DeployScripts Include="$(MSBuildProjectDirectory)\..\..\scripts\install-check.bat" />
+      <DeployScripts Include="$(MSBuildProjectDirectory)\..\..\scripts\install-check.ps1" />
+      <DeployLicense Include="$(MSBuildProjectDirectory)\..\..\LICENSE" />
+      <DeployLicense Include="$(MSBuildProjectDirectory)\..\..\THIRD-PARTY-NOTICES.md" />
+      <DeploySettings Include="$(MSBuildProjectDirectory)\..\..\GameData\KSPEVH\Settings.cfg"
+                      Condition="!Exists('$(KSPGameData)\Settings.cfg')" />
+    </ItemGroup>
+    <MakeDir Directories="$(KSPGameData)\Plugins" />
+    <Copy SourceFiles="@(DeployDlls)"     DestinationFolder="$(KSPGameData)\Plugins" ContinueOnError="true" />
+    <Copy SourceFiles="@(DeployVersion)"  DestinationFolder="$(KSPGameData)" ContinueOnError="true"
+          Condition="Exists('@(DeployVersion)')" />
+    <Copy SourceFiles="@(DeployScripts)"  DestinationFolder="$(KSPGameData)" ContinueOnError="true" />
+    <Copy SourceFiles="@(DeployLicense)"  DestinationFolder="$(KSPGameData)" ContinueOnError="true" />
+    <Copy SourceFiles="@(DeploySettings)" DestinationFolder="$(KSPGameData)" ContinueOnError="true" />
+    <Message Importance="high" Text="Deployed @(DeployDlls->'%(Filename)%(Extension)', ', ') to $(KSPGameData)\Plugins" />
+  </Target>
+
+</Project>

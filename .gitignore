@@ -1,0 +1,32 @@
+# Build output
+bin/
+obj/
+
+# Visual Studio / Rider / JetBrains
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# NuGet
+packages/
+*.nupkg
+
+# Logs
+*.log
+
+# OS cruft
+Thumbs.db
+.DS_Store
+
+# Local override files (developer-specific KSP paths, etc.)
+*.local.props
+
+# Release staging (zips assembled for GitHub release uploads)
+_release/
+_release_stage/
+
+# Runtime journal data (lives in the deployed install, not the repo)
+GameData/KSPEVH/data/

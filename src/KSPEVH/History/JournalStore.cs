@@ -494,4 +494,605 @@ namespace KSPEVH.History
         public string GetVesselEventsPath(string pid, string saveFolder = null)
         {
             if (string.IsNullOrEmpty(pid)) return null;
-            string path = JsonlPathForVesselIn(saveFold
+            string path = JsonlPathForVesselIn(saveFolder ?? _currentSave, pid);
+            return path != null && File.Exists(path) ? path : null;
+        }
+
+        public string GetKerbalEventsPath(string name, string saveFolder = null)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            string path = JsonlPathForKerbalIn(saveFolder ?? _currentSave, name);
+            return path != null && File.Exists(path) ? path : null;
+        }
+
+        public List<EventEntry> ReadVesselEvents(string pid, int lastN, string saveFolder = null, int? branchFilter = null)
+        {
+            return TailJsonl(GetVesselEventsPath(pid, saveFolder), lastN, branchFilter);
+        }
+
+        public List<EventEntry> ReadKerbalEvents(string name, int lastN, string saveFolder = null, int? branchFilter = null)
+        {
+            return TailJsonl(GetKerbalEventsPath(name, saveFolder), lastN, branchFilter);
+        }
+
+        public JournalStats GetStats(string saveFolder = null)
+        {
+            string vd = VesselsDirOf(saveFolder ?? _currentSave);
+            string kd = KerbalsDirOf(saveFolder ?? _currentSave);
+            return new JournalStats
+            {
+                vesselsTracked = (vd != null && Directory.Exists(vd))
+                    ? Directory.GetFiles(vd, "*.json").Length : 0,
+                kerbalsTracked = (kd != null && Directory.Exists(kd))
+                    ? Directory.GetFiles(kd, "*.json").Length : 0,
+            };
+        }
+
+        public IndexFile ReadIndex(string saveFolder = null)
+        {
+            return LoadIndex(saveFolder ?? _currentSave);
+        }
+
+        /// <summary>
+        /// Server-side join: for a kerbal, return events from their own log
+        /// interleaved with events from each vessel they served on, scoped
+        /// to the UT range when they were aboard, all sorted by UT. Filtered
+        /// to a single branch (default = current).
+        /// </summary>
+        public List<EventEntry> ReadKerbalFullCareer(string name, string saveFolder = null, int? branchFilter = null)
+        {
+            saveFolder = saveFolder ?? _currentSave;
+            int branch = branchFilter ?? _currentBranch;
+            var combined = new List<EventEntry>();
+
+            // Kerbal's own events.
+            string kerbalLog = GetKerbalEventsPath(name, saveFolder);
+            if (kerbalLog != null)
+            {
+                foreach (var line in File.ReadAllLines(kerbalLog))
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    var e = JsonAdapter.FromDict<EventEntry>(Json.Deserialize(line) as Dictionary<string, object>);
+                    if (e != null && e.branch == branch) combined.Add(e);
+                }
+            }
+
+            // Vessel slices from this kerbal's vesselsServed. Snapshot is the
+            // source of truth for the join key.
+            string snapJson = ReadKerbalSnapshotJson(name, saveFolder);
+            if (snapJson != null)
+            {
+                var snap = JsonAdapter.FromDict<KerbalSnapshot>(Json.Deserialize(snapJson) as Dictionary<string, object>);
+                if (snap?.vesselsServed != null)
+                {
+                    foreach (var served in snap.vesselsServed)
+                    {
+                        string vlog = GetVesselEventsPath(served.vesselPid, saveFolder);
+                        if (vlog == null) continue;
+                        double from = served.fromUt;
+                        double to = served.toUt ?? double.PositiveInfinity;
+                        foreach (var line in File.ReadAllLines(vlog))
+                        {
+                            if (string.IsNullOrWhiteSpace(line)) continue;
+                            var e = JsonAdapter.FromDict<EventEntry>(Json.Deserialize(line) as Dictionary<string, object>);
+                            if (e == null) continue;
+                            if (e.branch != branch) continue;
+                            if (e.ut < from || e.ut > to) continue;
+                            combined.Add(e);
+                        }
+                    }
+                }
+            }
+
+            combined.Sort((a, b) => a.ut.CompareTo(b.ut));
+            return combined;
+        }
+
+        public string ToJson(object value, bool indented = true)
+        {
+            return Json.Serialize(JsonAdapter.ToSerializable(value));
+        }
+
+        // --------------------------------------------------------------------
+        // Internals
+        // --------------------------------------------------------------------
+
+        // Map event type → category when EventTracker forgot to set it.
+        // EventTracker should always set category explicitly; this is a backstop.
+        private static string InferCategoryFromType(string type)
+        {
+            if (string.IsNullOrEmpty(type)) return "vessel";
+            if (type == EventTypes.KerbalBoarded
+             || type == EventTypes.KerbalEva
+             || type == EventTypes.KerbalTransferred
+             || type == EventTypes.KerbalDied
+             || type == EventTypes.KerbalRecovered) return "transition";
+            if (type.StartsWith("kerbal_")) return "crew";
+            return "vessel";
+        }
+
+        private string JsonlPathForVessel(string pid) =>
+            JsonlPathForVesselIn(_currentSave, pid);
+        private string JsonlPathForKerbal(string name) =>
+            JsonlPathForKerbalIn(_currentSave, name);
+
+        private string JsonlPathForVesselIn(string saveFolder, string pid)
+        {
+            string dir = VesselsDirOf(saveFolder);
+            return dir == null ? null : Path.Combine(dir, SafeFileName(pid ?? "") + ".events.jsonl");
+        }
+
+        private string JsonlPathForKerbalIn(string saveFolder, string name)
+        {
+            string dir = KerbalsDirOf(saveFolder);
+            return dir == null ? null : Path.Combine(dir, SafeFileName(name ?? "") + ".events.jsonl");
+        }
+
+        private void AppendJsonl(string path, string line)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            File.AppendAllText(path, line + "\n");
+        }
+
+        private void UpdateRecent(
+            Dictionary<string, Queue<EventEntry>> map,
+            string key,
+            EventEntry entry)
+        {
+            if (!map.TryGetValue(key, out var q))
+            {
+                q = new Queue<EventEntry>();
+                map[key] = q;
+            }
+            q.Enqueue(entry);
+            int cap = Math.Max(1, _settings.RecentEventsCount);
+            while (q.Count > cap) q.Dequeue();
+        }
+
+        private void WriteVesselSnapshot(EventEntry entry)
+        {
+            string path = Path.Combine(VesselsDir, SafeFileName(entry.vesselPid) + ".json");
+            VesselSnapshot snap = File.Exists(path)
+                ? JsonAdapter.FromDict<VesselSnapshot>(Json.Deserialize(File.ReadAllText(path)) as Dictionary<string, object>) ?? new VesselSnapshot()
+                : new VesselSnapshot();
+
+            snap.vesselPid = entry.vesselPid;
+            snap.vesselPersistentId = entry.vesselPersistentId;
+            snap.lastEventUt = entry.ut;
+            snap.lastEventType = entry.type;
+            snap.lastEventTs = entry.realTs;
+            snap.crew = new List<string>(entry.crew ?? new List<string>());
+            snap.eventCount = _vesselRecent.TryGetValue(entry.vesselPid, out var q) ? q.Count : snap.eventCount;
+            snap.data = new Dictionary<string, object>(entry.data ?? new Dictionary<string, object>());
+            snap.branchAtLastEvent = entry.branch;
+            if (snap.crewHistory == null) snap.crewHistory = new List<CrewHistoryEntry>();
+
+            File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        private void WriteKerbalSnapshot(string name, EventEntry entry)
+        {
+            string path = Path.Combine(KerbalsDir, SafeFileName(name) + ".json");
+            KerbalSnapshot snap = File.Exists(path)
+                ? JsonAdapter.FromDict<KerbalSnapshot>(Json.Deserialize(File.ReadAllText(path)) as Dictionary<string, object>) ?? new KerbalSnapshot()
+                : new KerbalSnapshot();
+
+            snap.name = name;
+            snap.lastEventUt = entry.ut;
+            snap.lastEventType = entry.type;
+            snap.lastEventTs = entry.realTs;
+            snap.lastVesselPid = entry.vesselPid;
+            snap.eventCount = _kerbalRecent.TryGetValue(name, out var q) ? q.Count : snap.eventCount;
+            snap.data = new Dictionary<string, object>(entry.data ?? new Dictionary<string, object>());
+            snap.branchAtLastEvent = entry.branch;
+            if (snap.vesselsServed == null) snap.vesselsServed = new List<VesselServedEntry>();
+
+            File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        // Maintain crewHistory + vesselsServed on transition events.
+        // - KerbalBoarded: open new entries on both sides for this kerbal/vessel
+        // - KerbalEva / KerbalTransferred / KerbalDied / KerbalRecovered:
+        //   close any open entries for the affected kerbal on this vessel
+        // - VesselDestroyed / VesselCrashed / VesselRecovered (handled in
+        //   EventTracker as transitions when crew aboard): close all open
+        //   entries for the vessel
+        private void UpdateCrewHistory(EventEntry entry)
+        {
+            if (entry == null) return;
+            string reason = ReasonForTransition(entry.type);
+
+            if (entry.type == EventTypes.KerbalBoarded)
+            {
+                foreach (string name in entry.crew ?? new List<string>())
+                {
+                    if (string.IsNullOrEmpty(name)) continue;
+                    OpenCrewHistory(entry.vesselPid, name, entry.ut);
+                    OpenVesselServed(name, entry.vesselPid, entry.ut);
+                }
+                return;
+            }
+
+            // Closing transitions (eva, transfer, die, recover, vessel destroy/crash)
+            if (entry.crew != null && entry.crew.Count > 0)
+            {
+                foreach (string name in entry.crew)
+                {
+                    if (string.IsNullOrEmpty(name)) continue;
+                    CloseCrewHistory(entry.vesselPid, name, entry.ut, reason);
+                    CloseVesselServed(name, entry.vesselPid, entry.ut, reason);
+                }
+            }
+            else
+            {
+                // Vessel-wide close (no specific crew listed): close every open
+                // entry on this vessel and mirror on each affected kerbal.
+                CloseAllCrewHistoryForVessel(entry.vesselPid, entry.ut, reason);
+            }
+        }
+
+        private static string ReasonForTransition(string type)
+        {
+            if (type == EventTypes.KerbalEva) return "eva";
+            if (type == EventTypes.KerbalTransferred) return "transferred";
+            if (type == EventTypes.KerbalDied) return "died";
+            if (type == EventTypes.KerbalRecovered) return "recovered";
+            if (type == EventTypes.VesselDestroyed) return "destroyed";
+            if (type == EventTypes.VesselCrashed) return "crashed";
+            if (type == EventTypes.VesselRecovered) return "recovered";
+            return "unknown";
+        }
+
+        private void OpenCrewHistory(string pid, string name, double ut)
+        {
+            if (string.IsNullOrEmpty(pid) || string.IsNullOrEmpty(name)) return;
+            string path = Path.Combine(VesselsDir, SafeFileName(pid) + ".json");
+            if (!File.Exists(path)) return;
+            var snap = JsonAdapter.FromDict<VesselSnapshot>(
+                Json.Deserialize(File.ReadAllText(path)) as Dictionary<string, object>);
+            if (snap == null) return;
+            if (snap.crewHistory == null) snap.crewHistory = new List<CrewHistoryEntry>();
+            // Avoid duplicate-open: if the same kerbal already has an open entry,
+            // leave it.
+            foreach (var c in snap.crewHistory)
+                if (c.name == name && c.toUt == null) return;
+            snap.crewHistory.Add(new CrewHistoryEntry
+            {
+                name = name,
+                fromUt = ut,
+                toUt = null,
+            });
+            File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        private void CloseCrewHistory(string pid, string name, double ut, string reason)
+        {
+            if (string.IsNullOrEmpty(pid) || string.IsNullOrEmpty(name)) return;
+            string path = Path.Combine(VesselsDir, SafeFileName(pid) + ".json");
+            if (!File.Exists(path)) return;
+            var snap = JsonAdapter.FromDict<VesselSnapshot>(
+                Json.Deserialize(File.ReadAllText(path)) as Dictionary<string, object>);
+            if (snap?.crewHistory == null) return;
+            bool changed = false;
+            foreach (var c in snap.crewHistory)
+            {
+                if (c.name == name && c.toUt == null)
+                {
+                    c.toUt = ut;
+                    c.reason = reason;
+                    changed = true;
+                }
+            }
+            if (changed)
+                File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        private void CloseAllCrewHistoryForVessel(string pid, double ut, string reason)
+        {
+            if (string.IsNullOrEmpty(pid)) return;
+            string path = Path.Combine(VesselsDir, SafeFileName(pid) + ".json");
+            if (!File.Exists(path)) return;
+            var snap = JsonAdapter.FromDict<VesselSnapshot>(
+                Json.Deserialize(File.ReadAllText(path)) as Dictionary<string, object>);
+            if (snap?.crewHistory == null) return;
+            bool changed = false;
+            foreach (var c in snap.crewHistory)
+            {
+                if (c.toUt == null)
+                {
+                    c.toUt = ut;
+                    c.reason = reason;
+                    changed = true;
+                    // mirror on the kerbal's vesselsServed
+                    CloseVesselServed(c.name, pid, ut, reason);
+                }
+            }
+            if (changed)
+                File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        private void OpenVesselServed(string name, string pid, double ut)
+        {
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(pid)) return;
+            string path = Path.Combine(KerbalsDir, SafeFileName(name) + ".json");
+            if (!File.Exists(path)) return;
+            var snap = JsonAdapter.FromDict<KerbalSnapshot>(
+                Json.Deserialize(File.ReadAllText(path)) as Dictionary<string, object>);
+            if (snap == null) return;
+            if (snap.vesselsServed == null) snap.vesselsServed = new List<VesselServedEntry>();
+            foreach (var v in snap.vesselsServed)
+                if (v.vesselPid == pid && v.toUt == null) return;
+            snap.vesselsServed.Add(new VesselServedEntry
+            {
+                vesselPid = pid,
+                fromUt = ut,
+                toUt = null,
+            });
+            File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        private void CloseVesselServed(string name, string pid, double ut, string reason)
+        {
+            if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(pid)) return;
+            string path = Path.Combine(KerbalsDir, SafeFileName(name) + ".json");
+            if (!File.Exists(path)) return;
+            var snap = JsonAdapter.FromDict<KerbalSnapshot>(
+                Json.Deserialize(File.ReadAllText(path)) as Dictionary<string, object>);
+            if (snap?.vesselsServed == null) return;
+            bool changed = false;
+            foreach (var v in snap.vesselsServed)
+            {
+                if (v.vesselPid == pid && v.toUt == null)
+                {
+                    v.toUt = ut;
+                    v.reason = reason;
+                    changed = true;
+                }
+            }
+            if (changed)
+                File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        // --------------------------------------------------------------------
+        // index.json read/write + branch.startedAtUt fill-in
+        // --------------------------------------------------------------------
+
+        private IndexFile LoadIndex(string saveFolder)
+        {
+            string path = IndexPathOf(saveFolder);
+            if (path == null || !File.Exists(path)) return null;
+            try
+            {
+                return JsonAdapter.FromDict<IndexFile>(
+                    Json.Deserialize(File.ReadAllText(path)) as Dictionary<string, object>);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning(
+                    $"{KSPEVHPlugin.LogPrefix} LoadIndex({saveFolder}) failed: {ex.Message}");
+                return null;
+            }
+        }
+
+        private void SaveIndex(string saveFolder, IndexFile idx)
+        {
+            string path = IndexPathOf(saveFolder);
+            if (path == null) return;
+            File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(idx)));
+        }
+
+        private void EnsureBranchStartUt(double ut)
+        {
+            if (string.IsNullOrEmpty(_currentSave)) return;
+            try
+            {
+                IndexFile idx = LoadIndex(_currentSave);
+                if (idx?.branches == null) return;
+                bool changed = false;
+                foreach (var b in idx.branches)
+                {
+                    if (b.id == _currentBranch && b.startedAtUt < 0.0)
+                    {
+                        b.startedAtUt = ut;
+                        changed = true;
+                        break;
+                    }
+                }
+                if (changed) SaveIndex(_currentSave, idx);
+            }
+            catch
+            {
+                // Non-fatal — we tried to backfill UT into branch record.
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // Migration of pre-save-aware flat layout
+        // --------------------------------------------------------------------
+
+        private void MigrateLegacyLayout()
+        {
+            string flatIndex = Path.Combine(DataRoot, "index.json");
+            string flatVessels = Path.Combine(DataRoot, "vessels");
+            string flatKerbals = Path.Combine(DataRoot, "kerbals");
+            bool legacyDetected =
+                File.Exists(flatIndex) || Directory.Exists(flatVessels) || Directory.Exists(flatKerbals);
+            if (!legacyDetected) return;
+
+            string dest = Path.Combine(SavesRoot, LegacySaveFolder);
+            if (Directory.Exists(dest))
+            {
+                Debug.LogWarning(
+                    $"{KSPEVHPlugin.LogPrefix} Legacy data found AND a previous _premigration " +
+                    $"folder exists. Leaving the old flat data in place; resolve manually if needed.");
+                return;
+            }
+
+            try
+            {
+                Directory.CreateDirectory(dest);
+                if (File.Exists(flatIndex))
+                    File.Move(flatIndex, Path.Combine(dest, "index.json"));
+                if (Directory.Exists(flatVessels))
+                    Directory.Move(flatVessels, Path.Combine(dest, "vessels"));
+                if (Directory.Exists(flatKerbals))
+                    Directory.Move(flatKerbals, Path.Combine(dest, "kerbals"));
+                Debug.Log(
+                    $"{KSPEVHPlugin.LogPrefix} Migrated pre-save-aware layout to " +
+                    $"data/saves/{LegacySaveFolder}/");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError(
+                    $"{KSPEVHPlugin.LogPrefix} Legacy layout migration failed: {ex.Message}");
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // Tail-read JSONL with optional branch filter
+        // --------------------------------------------------------------------
+
+        private int CountEventLines(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return 0;
+            int count = 0;
+            try
+            {
+                using (var sr = new StreamReader(path))
+                    while (sr.ReadLine() != null) count++;
+            }
+            catch { }
+            return count;
+        }
+
+        private List<EventEntry> TailJsonl(string path, int lastN, int? branchFilter)
+        {
+            var result = new List<EventEntry>();
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return result;
+            if (lastN <= 0) lastN = 50;
+            try
+            {
+                string[] all = File.ReadAllLines(path);
+                // First filter by branch if requested, then take last N.
+                List<EventEntry> filtered = new List<EventEntry>();
+                foreach (var line in all)
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    EventEntry e = null;
+                    try { e = JsonAdapter.FromDict<EventEntry>(Json.Deserialize(line) as Dictionary<string, object>); }
+                    catch { continue; }
+                    if (e == null) continue;
+                    if (branchFilter.HasValue && e.branch != branchFilter.Value) continue;
+                    filtered.Add(e);
+                }
+                int start = Math.Max(0, filtered.Count - lastN);
+                for (int i = start; i < filtered.Count; i++) result.Add(filtered[i]);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning(
+                    $"{KSPEVHPlugin.LogPrefix} TailJsonl({path}): " +
+                    $"{ex.GetType().Name}: {ex.Message}");
+            }
+            return result;
+        }
+
+        // --------------------------------------------------------------------
+
+        private static string SafeFileName(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "_unknown";
+            var chars = raw.Select(c =>
+                char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.' || c == ' '
+                    ? c : '_').ToArray();
+            return new string(chars);
+        }
+
+        // --------------------------------------------------------------------
+        // On-disk POCO shapes
+        // --------------------------------------------------------------------
+
+        [Serializable]
+        public class VesselSnapshot
+        {
+            public string vesselPid;
+            public uint vesselPersistentId;
+            public double lastEventUt;
+            public string lastEventType;
+            public string lastEventTs;
+            public List<string> crew = new List<string>();
+            public int eventCount;
+            public Dictionary<string, object> data = new Dictionary<string, object>();
+
+            /// <summary>Branch this snapshot reflects. Older branches' events do not update snapshots.</summary>
+            public int branchAtLastEvent;
+
+            /// <summary>
+            /// Every kerbal who has ever been on this vessel, with arrival/departure UT.
+            /// Open entries (toUt == null) mean "currently aboard".
+            /// </summary>
+            public List<CrewHistoryEntry> crewHistory = new List<CrewHistoryEntry>();
+        }
+
+        [Serializable]
+        public class KerbalSnapshot
+        {
+            public string name;
+            public double lastEventUt;
+            public string lastEventType;
+            public string lastEventTs;
+            public string lastVesselPid;
+            public int eventCount;
+            public Dictionary<string, object> data = new Dictionary<string, object>();
+
+            /// <summary>Branch this snapshot reflects.</summary>
+            public int branchAtLastEvent;
+
+            /// <summary>Every vessel this kerbal has been on. Mirrors VesselSnapshot.crewHistory.</summary>
+            public List<VesselServedEntry> vesselsServed = new List<VesselServedEntry>();
+        }
+
+        [Serializable]
+        public class IndexFile
+        {
+            public List<string> vessels = new List<string>();
+            public List<string> kerbals = new List<string>();
+            public string lastUpdatedTs;
+
+            /// <summary>Active branch id within this save.</summary>
+            public int currentBranch;
+
+            /// <summary>Append-only ledger of every branch boundary in this save.</summary>
+            public List<BranchRecord> branches = new List<BranchRecord>();
+        }
+
+        [Serializable]
+        public class VesselSummary
+        {
+            public string vesselPid;
+            public string name;
+            public double lastEventUt;
+            public string lastEventType;
+            public string lastEventTs;
+            public int eventCount;
+        }
+
+        [Serializable]
+        public class KerbalSummary
+        {
+            public string name;
+            public double lastEventUt;
+            public string lastEventType;
+            public string lastEventTs;
+            public string lastVesselPid;
+            public int eventCount;
+        }
+
+        [Serializable]
+        public class JournalStats
+        {
+            public int vesselsTracked;
+            public int kerbalsTracked;
+        }
+    }
+}

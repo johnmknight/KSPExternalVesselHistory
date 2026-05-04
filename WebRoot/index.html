@@ -589,4 +589,26 @@
     }
     $('ticker-count').textContent = ticker.querySelectorAll('.tick').length;
 
-    // If the event involves the cu
+    // If the event involves the currently-selected entity, refresh detail.
+    if (state.selected) {
+      const sel = state.selected;
+      if (sel.kind === 'vessel' && entry.vesselPid === sel.id) {
+        selectEntity('vessel', sel.id);
+      } else if (sel.kind === 'kerbal' &&
+                 entry.crew && entry.crew.includes(sel.id)) {
+        selectEntity('kerbal', sel.id);
+      }
+    }
+  }
+
+  // -------------------- boot --------------------
+  pollHealth();
+  pollVessels();
+  pollKerbals();
+  connectStream();
+  setInterval(pollHealth,  2000);
+  setInterval(pollVessels, 5000);
+  setInterval(pollKerbals, 5000);
+</script>
+</body>
+</html>

@@ -123,4 +123,212 @@ Two flavours, parallel to KSPBridge's pattern.
 | MQTT | `ksp/history/event` | no | Streaming, one message per event. |
 | MQTT | `ksp/history/vessel/<pid>/snapshot` | yes | Current vessel summary. |
 | MQTT | `ksp/history/vessel/<pid>/recent` | yes | Last N vessel events. |
-| MQTT | `ksp/history/k
+| MQTT | `ksp/history/kerbal/<name>/snapshot` | yes | Current kerbal summary. |
+| MQTT | `ksp/history/kerbal/<name>/recent` | yes | Last N kerbal events. |
+| MQTT | `ksp/history/_bridge/status` | yes | Online flag + version, with LWT on disconnect. |
+| HTTP | `GET /` | — | Bundled mission-control test page (HTML). |
+| HTTP | `GET /health` | — | Plugin status, current save + branch, MQTT/SSE counts. |
+| HTTP | `GET /saves.json` | — | List of every save we have data for. |
+| HTTP | `GET /save/<save>/health` | — | Save-scoped health. |
+| HTTP | `GET /save/<save>/vessels.json` | — | Vessel index for one save. |
+| HTTP | `GET /save/<save>/kerbals.json` | — | Kerbal index for one save. |
+| HTTP | `GET /save/<save>/vessel/<pid>` | — | Vessel snapshot. |
+| HTTP | `GET /save/<save>/vessel/<pid>/events?branch=N&limit=N` | — | Recent events (JSON array, branch-filterable). |
+| HTTP | `GET /save/<save>/vessel/<pid>/events.jsonl` | — | Raw JSONL stream of all events ever. |
+| HTTP | `GET /save/<save>/kerbal/<name>` | — | Kerbal snapshot. |
+| HTTP | `GET /save/<save>/kerbal/<name>/events?branch=N&limit=N` | — | Kerbal-side events. |
+| HTTP | `GET /save/<save>/kerbal/<name>/events.jsonl` | — | Raw JSONL. |
+| HTTP | `GET /save/<save>/kerbal/<name>/full?branch=N` | — | Server-side join: kerbal log + each served vessel's slice, UT-ordered. |
+| HTTP | `GET /save/<save>/kerbal/<name>/portrait.png` | — | Captured in-flight portrait, or bundled silhouette fallback. |
+| HTTP | `GET /stream` | — | Server-Sent Events live push of every recorded event. |
+
+The unprefixed routes (`/vessels.json`, `/kerbal/<name>`, etc.)
+default to the active save. The `/save/<name>/...` prefix lets you
+address any save on disk, current or not.
+
+Bulky reads go through HTTP; MQTT carries small notifications and
+retained per-entity summaries. Same split-of-roles KSPEVU uses for
+geometry (`.glb` over HTTP, `ready` notification over MQTT).
+
+## Kerbal portraits
+
+Whenever a kerbal appears in KSP's portrait gallery (bottom-right of the
+Flight scene during a crewed mission), the plugin captures the live
+RenderTexture, encodes it as PNG, and writes it to
+`data/saves/<save>/kerbals/portraits/<name>.png`. Capture is per-save —
+a "Jeb" in save A and a "Jeb" in save B keep their own files.
+
+`GET /save/<save>/kerbal/<name>/portrait.png` returns the captured PNG if
+present, otherwise a server-side fallback (`WebRoot/img/no-portrait.svg`,
+a kerbal-shaped silhouette with "NO IMAGE" caption). The route never
+404s — the client `<img>` always renders something.
+
+Coverage is "any kerbal you've flown with" — which is the same population
+that would show up on any career-style page. Recruited-but-unflown
+kerbals get the silhouette until their first mission.
+
+## Mission-control test page
+
+`http://localhost:8091/` serves a self-contained HTML console with:
+
+- Status header — HTTP / MQTT / SSE LEDs, current save name, current
+  branch id, uptime, vessels & kerbals tracked, events received.
+- Vessels panel — clickable list of every vessel observed in the
+  active save's current branch.
+- Kerbals panel — clickable list of every kerbal seen, even if the
+  only event for them so far is "observed aboard a vessel."
+- Live event ticker — Server-Sent Events stream, newest at top, with
+  category-coded color (cyan for vessel, gold for transition).
+- Detail panel — snapshot fields plus the entity's last 20 events.
+- `CAREER` link in the header to the astronaut career page.
+
+Useful as a smoke test, a debug surface, and a reference
+implementation for any consumer of the HTTP/SSE API.
+
+## Astronaut career page
+
+`http://localhost:8091/career.html` serves a different view — a grid
+of trading-card-style profiles, one per kerbal in the active save.
+Cards deal in from above with a staggered 3D animation, settle into
+the grid, and flip on click to reveal a mission record on the back.
+
+- Card front: portrait (captured from in-flight gallery, or the
+  silhouette fallback if not yet captured), name, last event, total
+  event count, current UT.
+- Card back: vessels served with arrival/departure UT and reasons,
+  total mission days, status (ACTIVE / RECOVERED / KIA / UNASSIGNED
+  derived from `vesselsServed` open/close state).
+- `RELOAD` button refetches the roster; `FLIP ALL` toggles every
+  card simultaneously.
+
+Roster comes from `GET /kerbals.json`; portraits from
+`GET /kerbal/<name>/portrait.png`; back-of-card details lazy-loaded
+from `GET /kerbal/<name>` on first flip.
+
+## On-disk layout
+
+```
+GameData/KSPEVH/data/
+└── saves/
+    ├── <save_name>/
+    │   ├── index.json                  vessels[], kerbals[], branches[], currentBranch
+    │   ├── vessels/
+    │   │   ├── <pid>.json              snapshot — current state only
+    │   │   └── <pid>.events.jsonl      append-only event log (all branches)
+    │   └── kerbals/
+    │       ├── <name>.json             snapshot — current state only
+    │       ├── <name>.events.jsonl     career-only events (board/EVA/transfer/die/etc.)
+    │       └── portraits/
+    │           └── <name>.png          captured in-flight portrait (one per kerbal)
+    ├── <other_save>/...
+    └── _premigration/                  pre-save-aware data, if you upgraded from v0.1.x
+```
+
+Each `<save_name>` is the raw `HighLogic.SaveFolder` from KSP. To
+copy a save's history to another machine, copy that one
+subdirectory. To wipe a save without losing the others, delete it.
+
+JSONL (one event per line, no commas, no array wrapping) was chosen
+over a single big JSON because:
+
+- Append is constant-cost regardless of log size.
+- Survives partial writes — a crash mid-write corrupts only the last
+  line, not the entire log.
+- Streams cleanly over HTTP for consumers that want incremental
+  reads.
+
+A future patch may add a SQLite mode for very long-running saves;
+the JSONL format stays as the canonical interchange format and
+default storage.
+
+## Forensic traversal — diving the data manually
+
+Everything on disk is plain text. Anyone with PowerShell, Notepad,
+or `cat` can investigate. Snapshots (`.json`) are pretty-printed
+single objects; event logs (`.events.jsonl`) are one JSON object per
+line. Common queries:
+
+List every event ever recorded for a vessel:
+```
+Get-Content "data\saves\<save>\vessels\<pid>.events.jsonl"
+```
+
+Filter by event type:
+```
+Select-String -Path "data\saves\<save>\vessels\*.events.jsonl" `
+  -Pattern '"type":"vessel_situation_changed"'
+```
+
+Limit to the current branch (consult `index.json.currentBranch` for
+the value):
+```
+Get-Content "data\saves\<save>\vessels\<pid>.events.jsonl" |
+  Where-Object { $_ -match '"branch":2' }
+```
+
+Find a kerbal's events in a UT range:
+```
+Get-Content "data\saves\<save>\kerbals\Jebediah Kerman.events.jsonl" |
+  Where-Object {
+    $e = ($_ | ConvertFrom-Json)
+    $e.ut -ge 1000 -and $e.ut -le 2000
+  }
+```
+
+See branch boundaries (when each branch started, why):
+```
+(Get-Content "data\saves\<save>\index.json" | ConvertFrom-Json).branches
+```
+
+Find which vessel a kerbal was on at a given UT — open
+`kerbals/<name>.json` and walk `vesselsServed` for the entry whose
+`fromUt ≤ targetUt < toUt` (or where `toUt` is `null`, meaning still
+aboard).
+
+Find who was on a vessel at a given UT — same thing in reverse, walk
+`vessels/<pid>.json`'s `crewHistory`.
+
+## Settings
+
+`GameData/KSPEVH/Settings.cfg`:
+
+```
+KSPEVH
+{
+    broker_host  = localhost
+    broker_port  = 1883
+    topic_prefix = ksp/history
+    client_id    = kspevh
+    http_port    = 8091
+    data_dir     = data
+    recent_events_count = 50
+}
+```
+
+Defaults assume Mosquitto on the same machine as KSP. For a remote
+broker, point `broker_host` at its hostname or IP. The
+`recent_events_count` value caps the in-memory ring buffer driving
+the MQTT `recent` topic and the default page size for HTTP
+`/events` routes; the on-disk JSONL is unbounded.
+
+## Building
+
+Same conventions as KSPBridge / KSPEVU: requires Visual Studio 2022
+or 2026 with .NET desktop development workload + .NET Framework
+4.7.1 targeting pack. `dotnet build -c Release` works too. Post-build
+target deploys DLLs + `WebRoot/index.html` + `Settings.cfg` (only if
+missing) + `KSPEVH.version` + `LICENSE` + `THIRD-PARTY-NOTICES.md`
+to `<KSP install>/GameData/KSPEVH/`.
+
+JSON serialization is handled by an embedded copy of MiniJSON (Calvin
+Rien, MIT, ~330 lines in `src/KSPEVH/History/MiniJson.cs`). KSPEVH
+does **not** depend on Newtonsoft.Json — Unity 2019.4's Mono runtime
+cannot resolve `System.Runtime.Serialization v4.0.0.0` which
+Newtonsoft.Json's `JsonWriter` static constructor requires. MiniJSON
+has zero external dependencies, so the problem cannot recur.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+Bundled libraries: see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

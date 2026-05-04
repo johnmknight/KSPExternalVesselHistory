@@ -117,4 +117,27 @@ namespace KSPEVH
         }
 
         /// <summary>
-        /// Calle
+        /// Called by Unity when this MonoBehaviour is being destroyed.
+        /// With DontDestroyOnLoad this only happens on game shutdown,
+        /// giving us a chance to unhook events, close the HTTP listener,
+        /// publish a final "offline" status, and close the MQTT
+        /// connection cleanly.
+        /// </summary>
+        public void OnDestroy()
+        {
+            _tracker?.UnregisterHooks();
+            _tracker = null;
+
+            _portraits = null;
+
+            _server?.Stop();
+            _server = null;
+
+            _bridge?.Dispose();
+            _bridge = null;
+
+            _store?.Flush();
+            _store = null;
+        }
+    }
+}

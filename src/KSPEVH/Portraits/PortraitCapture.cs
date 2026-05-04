@@ -50,10 +50,28 @@ namespace KSPEVH.Portraits
         private FieldInfo _cachedTextureField;     // RenderTexture-typed
         private FieldInfo _cachedCameraField;      // Camera-typed
 
+        // ---- diagnostic flags (one-shot logging per plugin lifetime) ----
+        // Each flag flips to true the first time the corresponding milestone
+        // is hit, after we've logged it. Keeps the log informative without
+        // spamming every 3s.
+        private bool _loggedFlightEntered;
+        private bool _loggedGalleryFound;
+        private bool _loggedPortraitListResolved;
+        private bool _loggedNoPortraitListAfterProbe;
+        private bool _loggedTextureFieldResolved;
+        private bool _loggedNoTextureField;
+        private string _resolvedListField;
+        private string _resolvedTextureField;
+
+        // Last scan summary so we only re-log when state changes.
+        private int _lastScanPortraitCount = -1;
+
         public PortraitCapture(Settings settings, JournalStore store)
         {
             _settings = settings ?? throw new ArgumentNullException(nameof(settings));
             _store = store ?? throw new ArgumentNullException(nameof(store));
+            Debug.Log($"{KSPEVHPlugin.LogPrefix} PortraitCapture initialised " +
+                      $"(poll every {CheckIntervalSeconds}s in Flight scene)");
         }
 
         /// <summary>
@@ -69,14 +87,28 @@ namespace KSPEVH.Portraits
 
             // Portraits only render in the Flight scene.
             if (HighLogic.LoadedScene != GameScenes.FLIGHT) return;
-            if (string.IsNullOrEmpty(_store.CurrentSave)) return;
+
+            if (!_loggedFlightEntered)
+            {
+                Debug.Log($"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                          $"entered Flight scene, polling active");
+                _loggedFlightEntered = true;
+            }
+
+            if (string.IsNullOrEmpty(_store.CurrentSave))
+            {
+                // Save context not yet established — onGameStateLoad hasn't
+                // fired since plugin start. Diagnostic only on the first
+                // tick after entering Flight to avoid spam.
+                return;
+            }
 
             try { ScanGallery(); }
             catch (Exception ex)
             {
                 Debug.LogWarning(
                     $"{KSPEVHPlugin.LogPrefix} PortraitCapture.ScanGallery: " +
-                    $"{ex.GetType().Name}: {ex.Message}");
+                    $"{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
             }
         }
 
@@ -85,16 +117,49 @@ namespace KSPEVH.Portraits
         private void ScanGallery()
         {
             var gallery = KerbalPortraitGallery.Instance;
-            if (gallery == null) return;
+            if (gallery == null)
+            {
+                if (_loggedFlightEntered && !_loggedGalleryFound)
+                {
+                    Debug.Log($"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                              $"in Flight but KerbalPortraitGallery.Instance is null " +
+                              $"(gallery may not have initialised yet)");
+                    _loggedGalleryFound = true;  // suppress repeats; flips to "found" branch below if Instance later non-null
+                }
+                return;
+            }
+
+            if (!_loggedGalleryFound || _resolvedListField == null)
+            {
+                Debug.Log($"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                          $"KerbalPortraitGallery.Instance found ({gallery.GetType().FullName})");
+                _loggedGalleryFound = true;
+            }
 
             // Different KSP point releases expose the portrait list under
             // different names. Try the well-known ones in order.
             var portraits = GetPortraitList(gallery);
-            if (portraits == null) return;
+            if (portraits == null)
+            {
+                if (!_loggedNoPortraitListAfterProbe)
+                {
+                    var probed = string.Join(", ", new[] { "Portraits", "ActivePortraits", "activePortraits", "portraits" });
+                    var members = DescribeMembers(gallery.GetType());
+                    Debug.LogWarning(
+                        $"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                        $"could not resolve a portrait list on the gallery. " +
+                        $"Tried: [{probed}]. Members on type: {members}");
+                    _loggedNoPortraitListAfterProbe = true;
+                }
+                return;
+            }
 
+            int total = 0, captured = 0, alreadyCached = 0, missingTexture = 0;
             foreach (var p in portraits)
             {
                 if (p == null) continue;
+                total++;
+
                 var crew = GetCrewMember(p);
                 if (crew == null) continue;
                 string name = crew.name;
@@ -102,10 +167,35 @@ namespace KSPEVH.Portraits
 
                 string path = _store.GetKerbalPortraitPath(name);
                 if (path == null) continue;
-                if (File.Exists(path)) continue;
+                if (File.Exists(path)) { alreadyCached++; continue; }
 
-                CaptureOne(p, name, path);
+                bool ok = CaptureOne(p, name, path);
+                if (ok) captured++;
+                else missingTexture++;
             }
+
+            // Log the scan summary on every tick where state changes
+            // (different portrait count or non-zero capture activity).
+            if (total != _lastScanPortraitCount || captured > 0 || missingTexture > 0)
+            {
+                Debug.Log(
+                    $"{KSPEVHPlugin.LogPrefix} PortraitCapture scan: " +
+                    $"total={total}, cached={alreadyCached}, captured={captured}, " +
+                    $"missing-rt={missingTexture} (list field: {_resolvedListField})");
+                _lastScanPortraitCount = total;
+            }
+        }
+
+        private static string DescribeMembers(Type t)
+        {
+            var fields = t.GetFields(ReflectFlags);
+            var props = t.GetProperties(ReflectFlags);
+            var fnames = new System.Collections.Generic.List<string>();
+            foreach (var f in fields) fnames.Add($"{f.Name}:{f.FieldType.Name}");
+            foreach (var p in props) fnames.Add($"{p.Name}:{p.PropertyType.Name}");
+            // Limit to a sensible length so the log isn't a wall of text.
+            if (fnames.Count > 20) return string.Join(",", fnames.GetRange(0, 20)) + $",...({fnames.Count - 20} more)";
+            return string.Join(",", fnames);
         }
 
         private System.Collections.IEnumerable GetPortraitList(KerbalPortraitGallery gallery)
@@ -116,9 +206,31 @@ namespace KSPEVH.Portraits
             foreach (var fname in new[] { "Portraits", "ActivePortraits", "activePortraits", "portraits" })
             {
                 var f = t.GetField(fname, ReflectFlags);
-                if (f != null && f.GetValue(gallery) is System.Collections.IEnumerable list1) return list1;
+                if (f != null && f.GetValue(gallery) is System.Collections.IEnumerable list1)
+                {
+                    if (!_loggedPortraitListResolved)
+                    {
+                        Debug.Log($"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                                  $"portrait list resolved via field '{fname}' " +
+                                  $"({f.FieldType.Name})");
+                        _loggedPortraitListResolved = true;
+                        _resolvedListField = fname;
+                    }
+                    return list1;
+                }
                 var p = t.GetProperty(fname, ReflectFlags);
-                if (p != null && p.GetValue(gallery, null) is System.Collections.IEnumerable list2) return list2;
+                if (p != null && p.GetValue(gallery, null) is System.Collections.IEnumerable list2)
+                {
+                    if (!_loggedPortraitListResolved)
+                    {
+                        Debug.Log($"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                                  $"portrait list resolved via property '{fname}' " +
+                                  $"({p.PropertyType.Name})");
+                        _loggedPortraitListResolved = true;
+                        _resolvedListField = fname;
+                    }
+                    return list2;
+                }
             }
             return null;
         }
@@ -137,13 +249,41 @@ namespace KSPEVH.Portraits
             return null;
         }
 
-        private void CaptureOne(object portrait, string name, string path)
+        private bool CaptureOne(object portrait, string name, string path)
         {
             try
             {
                 RenderTexture rt = ResolveRenderTexture(portrait);
-                if (rt == null) return;
-                if (rt.width <= 0 || rt.height <= 0) return;
+                if (rt == null)
+                {
+                    if (!_loggedNoTextureField)
+                    {
+                        var members = DescribeMembers(portrait.GetType());
+                        Debug.LogWarning(
+                            $"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                            $"could not resolve a RenderTexture on KerbalPortrait for '{name}'. " +
+                            $"Probed texture fields: [{string.Join(",", PortraitTextureFields)}], " +
+                            $"camera fields: [{string.Join(",", PortraitCameraFields)}]. " +
+                            $"Members on type: {members}");
+                        _loggedNoTextureField = true;
+                    }
+                    return false;
+                }
+                if (rt.width <= 0 || rt.height <= 0)
+                {
+                    Debug.LogWarning(
+                        $"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                        $"RenderTexture for '{name}' has zero dimensions ({rt.width}x{rt.height})");
+                    return false;
+                }
+
+                if (!_loggedTextureFieldResolved && _resolvedTextureField != null)
+                {
+                    Debug.Log($"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                              $"RenderTexture resolved via '{_resolvedTextureField}' " +
+                              $"({rt.width}x{rt.height})");
+                    _loggedTextureFieldResolved = true;
+                }
 
                 _store.EnsureKerbalPortraitDir();
 
@@ -164,18 +304,26 @@ namespace KSPEVH.Portraits
                 byte[] png = tex.EncodeToPNG();
                 UnityEngine.Object.Destroy(tex);
 
-                if (png == null || png.Length == 0) return;
+                if (png == null || png.Length == 0)
+                {
+                    Debug.LogWarning(
+                        $"{KSPEVHPlugin.LogPrefix} PortraitCapture: " +
+                        $"EncodeToPNG returned null/empty for '{name}'");
+                    return false;
+                }
 
                 File.WriteAllBytes(path, png);
                 Debug.Log(
                     $"{KSPEVHPlugin.LogPrefix} Captured portrait for '{name}' " +
                     $"({rt.width}x{rt.height}, {png.Length} bytes) → {path}");
+                return true;
             }
             catch (Exception ex)
             {
                 Debug.LogWarning(
                     $"{KSPEVHPlugin.LogPrefix} CaptureOne('{name}') failed: " +
-                    $"{ex.GetType().Name}: {ex.Message}");
+                    $"{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
+                return false;
             }
         }
 
@@ -207,6 +355,7 @@ namespace KSPEVH.Portraits
                     if (f.GetValue(portrait) is RenderTexture rt && rt.width > 0)
                     {
                         _cachedTextureField = f;
+                        _resolvedTextureField = fname + " (RenderTexture field)";
                         return rt;
                     }
                 }
@@ -223,6 +372,7 @@ namespace KSPEVH.Portraits
                         cam.targetTexture != null && cam.targetTexture.width > 0)
                     {
                         _cachedCameraField = f;
+                        _resolvedTextureField = fname + ".targetTexture (Camera field)";
                         return cam.targetTexture;
                     }
                 }

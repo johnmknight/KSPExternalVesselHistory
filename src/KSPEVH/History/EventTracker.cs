@@ -311,4 +311,73 @@ namespace KSPEVH.History
         // ----------------------------------------------------------------
         // Career hooks (no vessel/kerbal subject — category = "vessel" so
         // it lands in a save-scoped log; refine later if needed)
-        // -----------
+        // ----------------------------------------------------------------
+
+        private void OnProgressComplete(ProgressNode node) =>
+            SafeRecord("progress_complete", () =>
+            {
+                var e = new EventEntry
+                {
+                    ut = Planetarium.GetUniversalTime(),
+                    realTs = DateTime.UtcNow.ToString("o"),
+                    type = EventTypes.ProgressCompleted,
+                };
+                e.data["nodeId"] = node?.Id ?? "";
+                e.data["reached"] = node?.IsReached ?? false;
+                e.category = "vessel";
+                return e;
+            });
+
+        // ----------------------------------------------------------------
+        // Internals
+        // ----------------------------------------------------------------
+
+        private EventEntry NewEvent(string type, Vessel v)
+        {
+            return new EventEntry
+            {
+                ut = Planetarium.GetUniversalTime(),
+                realTs = DateTime.UtcNow.ToString("o"),
+                type = type,
+                vesselPid = v?.id.ToString() ?? "",
+                vesselPersistentId = v?.persistentId ?? 0u,
+            };
+        }
+
+        // Populate entry.crew with every kerbal currently aboard the vessel.
+        // Vessel-state events use this so kerbals appear the moment their
+        // ship is observed, not only when they EVA.
+        private static void AddVesselCrew(EventEntry e, Vessel v)
+        {
+            if (e == null || v == null) return;
+            try
+            {
+                var roster = v.GetVesselCrew();
+                if (roster == null) return;
+                foreach (var k in roster)
+                    if (k != null && !string.IsNullOrEmpty(k.name)) e.crew.Add(k.name);
+            }
+            catch { /* GetVesselCrew can throw on partially-loaded vessels */ }
+        }
+
+        // Wrap a hook in try/catch so a single misbehaving capture cannot
+        // disable the rest of the tracker. Logs failures with context.
+        private void SafeRecord(string label, Func<EventEntry> build)
+        {
+            try
+            {
+                var entry = build();
+                if (entry == null) return;
+                _store.Append(entry);
+                _bridge.PublishEvent(entry);
+                _server.Push(entry);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError(
+                    $"{KSPEVHPlugin.LogPrefix} EventTracker.{label} failed: " +
+                    $"{ex.GetType().Name}: {ex.Message}");
+            }
+        }
+    }
+}

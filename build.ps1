@@ -4,12 +4,13 @@ $pinfo.Arguments = 'build C:\Users\john_\dev\KSPExternalVesselHistory\src\KSPEVH
 $pinfo.RedirectStandardOutput = $true
 $pinfo.RedirectStandardError = $true
 $pinfo.UseShellExecute = $false
-
+$pinfo.WorkingDirectory = 'C:\Users\john_\dev\KSPExternalVesselHistory'
 $p = [System.Diagnostics.Process]::Start($pinfo)
 $out = $p.StandardOutput.ReadToEnd()
 $err = $p.StandardError.ReadToEnd()
 $p.WaitForExit()
-
+Write-Output "=== STDOUT ==="
 Write-Output $out
-if ($err) { Write-Output "STDERR: $err" }
-Write-Output "EXIT CODE: $($p.ExitCode)"
+Write-Output "=== STDERR ==="
+Write-Output $err
+Write-Output "=== EXIT CODE: $($p.ExitCode) ==="

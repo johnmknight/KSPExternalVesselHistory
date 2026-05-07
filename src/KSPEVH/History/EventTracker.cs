@@ -151,6 +151,9 @@ namespace KSPEVH.History
             e.data["situation"] = v?.situation.ToString() ?? "";
             e.data["body"] = v?.mainBody?.bodyName ?? "";
             AddVesselCrew(e, v);
+            // Tier 1: full enrichment - this is the baseline we'll join future
+            // events against, so capture as much as possible.
+            EventEnrichment.EnrichWithVesselContext(e, v, EnrichmentFlags.All);
             e.category = "vessel";
             return e;
         });
@@ -161,6 +164,9 @@ namespace KSPEVH.History
             e.data["name"] = v?.vesselName ?? "";
             e.data["body"] = v?.mainBody?.bodyName ?? "";
             AddVesselCrew(e, v);
+            // Tier 2: where + how fast at destruction. State and orbit are
+            // less interesting since the vessel's about to cease existing.
+            EventEnrichment.EnrichWithVesselContext(e, v, EnrichmentFlags.Geo | EnrichmentFlags.Speed);
             // If crew aboard at destruction, this is a transition for them too
             // (they go from "aboard" to "no longer aboard"). Otherwise pure vessel.
             e.category = (e.crew.Count > 0) ? "transition" : "vessel";
@@ -175,6 +181,11 @@ namespace KSPEVH.History
             e.data["body"] = v?.mainBody?.bodyName ?? "";
             e.data["launchSite"] = v?.landedAt ?? "";
             AddVesselCrew(e, v);
+            // Tier 1: capture initial launch config - mass, stage count,
+            // starting fuel, where on the body. Orbit is degenerate (PRELAUNCH)
+            // so we skip that bucket.
+            EventEnrichment.EnrichWithVesselContext(e, v,
+                EnrichmentFlags.Geo | EnrichmentFlags.Speed | EnrichmentFlags.State);
             e.category = "vessel";
             return e;
         });
@@ -187,6 +198,9 @@ namespace KSPEVH.History
                 e.data["to"] = a.to.ToString();
                 e.data["body"] = a.host?.mainBody?.bodyName ?? "";
                 AddVesselCrew(e, a.host);
+                // Tier 1: full enrichment - the situation transition is the
+                // canonical "interesting moment" we want to reconstruct later.
+                EventEnrichment.EnrichWithVesselContext(e, a.host, EnrichmentFlags.All);
                 e.category = "vessel";
                 return e;
             });
@@ -198,6 +212,11 @@ namespace KSPEVH.History
                 e.data["fromBody"] = a.from?.bodyName ?? "";
                 e.data["toBody"] = a.to?.bodyName ?? "";
                 AddVesselCrew(e, a.host);
+                // Tier 2: speed + new orbit at the SOI transition. Geo is
+                // less meaningful (we're far from any body's surface) and
+                // State is mostly carried over from the prior frame.
+                EventEnrichment.EnrichWithVesselContext(e, a.host,
+                    EnrichmentFlags.Speed | EnrichmentFlags.Orbit);
                 e.category = "vessel";
                 return e;
             });
@@ -209,6 +228,9 @@ namespace KSPEVH.History
                 var e = NewEvent(EventTypes.VesselStageActivated, v);
                 e.data["stage"] = stage;
                 AddVesselCrew(e, v);
+                // Tier 2: vessel-state snapshot. Records the mass-cliff at
+                // staging - useful for downstream ΔV reconstruction.
+                EventEnrichment.EnrichWithVesselContext(e, v, EnrichmentFlags.State);
                 e.category = "vessel";
                 return e;
             });
@@ -231,6 +253,12 @@ namespace KSPEVH.History
                     foreach (var k in pv.GetVesselCrew())
                         if (k != null) e.crew.Add(k.name);
                 }
+                // Tier 2: recovery location (geo) + total mass returned.
+                // Speed/Orbit don't apply - vessel is being removed from the
+                // simulation. ProtoVessel overload handles the Vessel-vs-
+                // ProtoVessel API differences.
+                EventEnrichment.EnrichWithVesselContext(e, pv,
+                    EnrichmentFlags.Geo | EnrichmentFlags.State);
                 // Recovery of a crewed vessel ends every aboard kerbal's
                 // tenure on it — that's a transition for them.
                 e.category = (e.crew.Count > 0) ? "transition" : "vessel";
@@ -246,6 +274,11 @@ namespace KSPEVH.History
                 e.data["body"] = v?.mainBody?.bodyName ?? "";
                 e.data["altitude"] = v?.altitude ?? 0;
                 AddVesselCrew(e, v);
+                // Tier 1: full forensics. A crash record without where, how
+                // fast, and what state the ship was in is half a story. We
+                // skip Orbit because the orbit is degenerate when crashing.
+                EventEnrichment.EnrichWithVesselContext(e, v,
+                    EnrichmentFlags.Geo | EnrichmentFlags.Speed | EnrichmentFlags.State);
                 e.category = (e.crew.Count > 0) ? "transition" : "vessel";
                 return e;
             });
@@ -292,6 +325,12 @@ namespace KSPEVH.History
                 if (r?.origin?.protoModuleCrew != null)
                     foreach (var k in r.origin.protoModuleCrew)
                         if (k != null) e.crew.Add(k.name);
+                // Tier 1: full forensics. Where they died, how fast they were
+                // going, and what state the vessel was in. Orbit is dropped
+                // because dying mid-orbit gives a stable orbit reading that
+                // isn't actually informative about the death event.
+                EventEnrichment.EnrichWithVesselContext(e, v,
+                    EnrichmentFlags.Geo | EnrichmentFlags.Speed | EnrichmentFlags.State);
                 e.category = "transition";
                 return e;
             });

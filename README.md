@@ -20,20 +20,31 @@ has done* (KSPEVH) for a single vessel — keyed on the same
 `Vessel.id` / `persistentId` correlation fields, all over one MQTT
 broker.
 
-## Status — v0.2.0 (alpha)
+## Status — v0.3.0 (alpha)
 
 The plugin builds, loads, hooks `GameEvents`, and writes JSONL
-journals + retained MQTT snapshots. It is now save-aware (per-save
+journals + retained MQTT snapshots. It is save-aware (per-save
 physical separation), branch-aware (each quickload/revert starts a
-new branch so reload chronology stays clean), and ships a
-self-contained mission-control test page served at
-`http://localhost:8091/`.
+new branch so reload chronology stays clean), enriches every recorded
+event with geo / motion / orbit / state context, and ships two
+self-contained browser views: the mission-control test page at
+`http://localhost:8091/` and the astronaut career page at
+`http://localhost:8091/career.html`.
+
+Each kerbal snapshot now carries identity (`trait`, `experienceLevel`,
+`gender`), classification (`type`, `rosterStatus`), and live position
+(`currentVesselPid`, `currentVesselName`, `currentBody`,
+`currentSituation`, `biome`, `latitude`, `longitude`, `altitude`)
+fields lifted directly from the live `CrewRoster` and game state.
+Each vessel snapshot carries the matching geo / motion / orbit /
+state set so consumers can query "where is X right now and what
+state is it in" without scanning the per-event JSONL.
 
 Coverage of the full event catalogue is still partial — high-value
-events (launch, situation change, SOI change, staging, recovery,
-crash, crew board / EVA / transfer / killed, career milestones,
-vessel destroy) are wired up; lineage (decouple/couple), science,
-maneuvers, and several kerbal-career events remain TODO.
+events (observe, launch, situation change, SOI change, staging,
+recovery, crash, crew board / EVA / transfer / killed, career
+milestones, vessel destroy) are wired up; lineage (decouple/couple),
+science, maneuvers, and several kerbal-career events remain TODO.
 
 **Not yet ready for end-user installation.** Code is public for
 review and feedback.
@@ -192,18 +203,108 @@ of trading-card-style profiles, one per kerbal in the active save.
 Cards deal in from above with a staggered 3D animation, settle into
 the grid, and flip on click to reveal a mission record on the back.
 
-- Card front: portrait (captured from in-flight gallery, or the
-  silhouette fallback if not yet captured), name, last event, total
-  event count, current UT.
-- Card back: vessels served with arrival/departure UT and reasons,
-  total mission days, status (ACTIVE / RECOVERED / KIA / UNASSIGNED
+- **Card front:** portrait (captured from the in-flight gallery, or
+  the silhouette fallback if not yet captured), name, a cyan
+  JOB · LEVEL · ♂/♀ role line (e.g. `PILOT · LV 3 · ♂`), the most
+  recent event, total event count, current UT.
+- **Card back:** Job / Level / Gender / Vessels served / Mission days
+  / Total events / Last event / Last seen, plus the per-vessel
+  `vesselsServed[]` history (vessel name + duration + departure
+  reason) and a status badge (ACTIVE / RECOVERED / KIA / UNASSIGNED
   derived from `vesselsServed` open/close state).
-- `RELOAD` button refetches the roster; `FLIP ALL` toggles every
-  card simultaneously.
+- **Filter toolbar:** two filter rows (TYPE: All / Crew / Tourist /
+  Applicant / Unowned, STATUS: All / Available / Assigned / Dead /
+  Missing), AND-combined across rows, multi-select within each row.
+  An **ACTIVE** preset chip resets to Crew + (Available, Assigned).
+  Selection persists across reloads via `localStorage`.
+- **Section grouping:** GROUP BY: VESSEL (default — vessel name as
+  amber section header, "In orbit around Duna" / "Landed in Mun
+  Highlands" as a cyan sublabel) or BODY (Kerbin first, then Mun /
+  Minmus / etc) or NONE (flat grid). Kerbals not currently aboard a
+  vessel land in a "Kerbal Space Center" section at the bottom.
+- `RELOAD` refetches the roster; `FLIP ALL` toggles every card
+  simultaneously.
 
 Roster comes from `GET /kerbals.json`; portraits from
 `GET /kerbal/<name>/portrait.png`; back-of-card details lazy-loaded
 from `GET /kerbal/<name>` on first flip.
+
+## Snapshot enrichment
+
+Every kerbal and vessel snapshot now carries typed top-level fields
+lifted from the live game state. Consumers can filter, group, and
+display without scanning the per-event JSONL or chasing fields out
+of the latest event's `data` dict.
+
+**`KerbalSnapshot` / `KerbalSummary`** (also surfaced in
+`/kerbals.json` and `/save/<save>/kerbals.json`):
+
+- Identity: `trait` ("Pilot" / "Engineer" / "Scientist" / "Tourist"),
+  `experienceLevel` (0-5 stars), `gender` ("Male" / "Female").
+- Classification: `type` (`KerbalType` enum — Crew / Tourist /
+  Applicant / Unowned), `rosterStatus` (`RosterStatus` enum —
+  Available / Assigned / Dead / Missing).
+- Live position: `currentVesselPid`, `currentVesselName`,
+  `currentBody`, `currentSituation` (LANDED / ORBITING / FLYING /
+  etc), `biome`, `biomeDisplay`, `latitude`, `longitude`, `altitude`.
+- Off-vessel kerbals (Available at KSC, Dead, Missing) have null
+  current-position fields so consumers can distinguish "currently
+  flying" from "in standby".
+
+**`VesselSnapshot` / `VesselSummary`** (also surfaced in
+`/vessels.json` and `/save/<save>/vessels.json`):
+
+- Identity: `vesselName`, `currentBody`.
+- Geo: `biome`, `biomeDisplay`, `latitude`, `longitude`, `altitude`.
+- Motion: `surfaceSpeed`, `orbitalSpeed`, `verticalSpeed`.
+- Orbit: `apoapsis`, `periapsis`, `inclination`, `eccentricity`,
+  `period`.
+- State: `mass`, `currentStage`, `liquidFuel`, `oxidizer`,
+  `electricCharge`, `monoPropellant`.
+- Numeric fields are nullable (`double?` / `int?`) so consumers can
+  distinguish "never observed for this vessel" from "observed and 0".
+
+**Population:** every event write copies enrichment from the event's
+`data` dict into the typed snapshot fields (preserve-on-absent —
+events that don't carry a key keep the prior snapshot value, never
+blanking it). On every save load, `EnrichKerbalSnapshotsFromRoster`
+and `EnrichVesselSnapshotsFromGameState` walk all snapshot files and
+rewrite from live `CrewRoster` / `flightState.protoVessels` /
+`FlightGlobals.Vessels`. Both passes are idempotent.
+
+## Event payload enrichment
+
+Nine event types now record full vessel context in their `data`
+payload via the `EventEnrichment` helper. The same field names are
+used across every event so consumers don't have to branch on event
+type.
+
+| Event | Geo | Motion | Orbit | State |
+|---|:-:|:-:|:-:|:-:|
+| `vessel_observed` | ✓ | ✓ | ✓ | ✓ |
+| `vessel_situation_changed` | ✓ | ✓ | ✓ | ✓ |
+| `vessel_launched` | ✓ | ✓ |  | ✓ |
+| `vessel_crashed` | ✓ | ✓ |  | ✓ |
+| `kerbal_died` | ✓ | ✓ |  | ✓ |
+| `vessel_soi_changed` |  | ✓ | ✓ |  |
+| `vessel_recovered` | ✓ |  |  |  |
+| `vessel_destroyed` | ✓ | ✓ |  |  |
+| `vessel_stage_activated` |  |  |  | ✓ |
+
+Field set:
+- **Geo**: `biome`, `biomeDisplay`, `latitude`, `longitude`,
+  `altitude`, `radarAltitude`.
+- **Motion**: `surfaceSpeed`, `orbitalSpeed`, `verticalSpeed`,
+  `mach` (when in atmosphere), `gForce` (when non-zero).
+- **Orbit**: `apoapsis`, `periapsis`, `inclination`, `eccentricity`,
+  `period`.
+- **State**: `mass`, `currentStage`, `liquidFuel`, `oxidizer`,
+  `electricCharge`, `monoPropellant`.
+
+These fields are persisted in the per-event JSONL forever (canonical
+historical record) and surface on the latest snapshot via the
+promoted typed fields described above. Adding a new field to the
+helper is one line — every opted-in handler gets it for free.
 
 ## On-disk layout
 

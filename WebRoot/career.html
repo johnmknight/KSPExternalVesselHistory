@@ -112,6 +112,98 @@
     padding: 32px 24px;
     perspective: 2000px;
   }
+  /* --------- toolbar (filters + grouping) --------- */
+  .toolbar {
+    background: var(--panel-2);
+    border-bottom: 1px solid var(--border-2);
+    padding: 8px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .filter-row .row-label {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--text-mute);
+    letter-spacing: 0.08em;
+    margin-right: 4px;
+    min-width: 64px;
+  }
+  .filter-row .row-spacer {
+    flex: 1;
+  }
+  .chip {
+    background: transparent;
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    padding: 3px 10px;
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    cursor: pointer;
+    border-radius: 0;
+    transition: background 0.1s, color 0.1s, border-color 0.1s;
+  }
+  .chip:hover {
+    color: var(--text);
+    border-color: var(--cyan);
+  }
+  .chip.active {
+    background: var(--cyan);
+    color: var(--bg);
+    border-color: var(--cyan);
+  }
+  .chip.preset {
+    margin-left: auto;
+    border-color: var(--amber);
+    color: var(--amber);
+  }
+  .chip.preset:hover {
+    background: var(--amber);
+    color: var(--bg);
+  }
+
+  /* --------- group sections (when grouped by vessel/body) --------- */
+  .group-section {
+    margin-bottom: 28px;
+  }
+  .group-header {
+    display: flex;
+    align-items: baseline;
+    gap: 18px;
+    padding: 6px 0 10px;
+    margin: 0 0 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  .group-label {
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--amber);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .group-sublabel {
+    font-size: 14px;
+    color: var(--text-dim);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .group-count {
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--text-mute);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .group-section.ksc .group-label { color: var(--cyan); }
+
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(var(--card-w), 1fr));
@@ -119,6 +211,25 @@
     max-width: 1500px;
     margin: 0 auto;
     justify-items: center;
+    padding: 0 18px;
+  }
+  /* When the grid is acting as the wrapper for grouped sections, switch to
+     block layout so sections stack vertically, each carrying its own grid.
+     We KEEP max-width: 1500px and margin: 0 auto from the base rule so the
+     entire grouped block stays centered within the page (otherwise the
+     section headers overflow into the page margins). */
+  .grid.grouped {
+    display: block;
+    justify-items: initial;
+  }
+  .grid.grouped .group-section > .grid {
+    /* Inner card grid inside a section: re-enable grid layout, drop the
+       outer 1500px cap (already inherited via the parent .grid.grouped),
+       and zero out the padding since the outer wrapper provides it. */
+    display: grid;
+    max-width: none;
+    margin: 0;
+    padding: 0;
   }
 
   /* --------- card --------- */
@@ -246,6 +357,16 @@
     white-space: nowrap;
     overflow: hidden;
   }
+  .front-role {
+    padding: 2px 12px 0;
+    font-size: 11px;
+    color: var(--cyan);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
   .front-sub {
     padding: 0 12px;
     font-size: 11px;
@@ -354,11 +475,40 @@
   </div>
 </header>
 
+<div class="toolbar" id="toolbar">
+  <div class="filter-row">
+    <span class="row-label">TYPE</span>
+    <button class="chip" data-filter="type" data-value="__all">ALL</button>
+    <button class="chip" data-filter="type" data-value="Crew">CREW</button>
+    <button class="chip" data-filter="type" data-value="Tourist">TOURIST</button>
+    <button class="chip" data-filter="type" data-value="Applicant">APPLICANT</button>
+    <button class="chip" data-filter="type" data-value="Unowned">UNOWNED</button>
+    <button class="chip preset" id="preset-active" title="Reset to hired-and-alive default">ACTIVE</button>
+  </div>
+  <div class="filter-row">
+    <span class="row-label">STATUS</span>
+    <button class="chip" data-filter="status" data-value="__all">ALL</button>
+    <button class="chip" data-filter="status" data-value="Available">AVAILABLE</button>
+    <button class="chip" data-filter="status" data-value="Assigned">ASSIGNED</button>
+    <button class="chip" data-filter="status" data-value="Dead">DEAD</button>
+    <button class="chip" data-filter="status" data-value="Missing">MISSING</button>
+    <span class="row-spacer"></span>
+    <span class="row-label">GROUP BY</span>
+    <button class="chip" data-grouping="vessel">VESSEL</button>
+    <button class="chip" data-grouping="body">BODY</button>
+    <button class="chip" data-grouping="none">NONE</button>
+  </div>
+</div>
+
 <main>
   <div class="grid" id="grid"></div>
   <div class="placeholder" id="placeholder" style="display:none">
     <h2>NO KERBALS TRACKED</h2>
     <p>fly a crewed mission and they'll show up here</p>
+  </div>
+  <div class="placeholder" id="empty-filter" style="display:none">
+    <h2>NO KERBALS MATCH FILTERS</h2>
+    <p>try widening the type / status filters above</p>
   </div>
   <div class="placeholder error" id="error" style="display:none">
     <h2>UNABLE TO REACH PLUGIN</h2>
@@ -421,6 +571,45 @@
     return '/kerbal/' + encodeURIComponent(name) + '/portrait.png';
   }
 
+  // Format a vessel's location as a natural-language phrase given its KSP
+  // situation enum (LANDED / ORBITING / FLYING / etc), the body it's around,
+  // and (when known) the biome. For surface situations the biome refines
+  // the phrase ("Landed in Mun Highlands" instead of "Landed on Mun"); for
+  // orbital/atmospheric ones it's omitted because biome at altitude is
+  // usually just the parent body's "<body>'s Atmosphere" / "Space".
+  function formatVesselLocation(situation, body, biome) {
+    if (!body) return situation || '';
+    const s = (situation || '').toUpperCase();
+    const here = biome ? `${biome} on ${body}` : body;
+    switch (s) {
+      case 'LANDED':       return `Landed in ${here}`;
+      case 'SPLASHED':     return `Splashed down in ${here}`;
+      case 'PRELAUNCH':    return `Pre-launch on ${body}`;
+      case 'FLYING':       return `Flying over ${body}`;
+      case 'SUB_ORBITAL':  return `Sub-orbital around ${body}`;
+      case 'ORBITING':     return `In orbit around ${body}`;
+      case 'ESCAPING':     return `Escaping ${body}`;
+      case 'DOCKED':       return `Docked in orbit of ${body}`;
+      default:             return body;
+    }
+  }
+
+  // Format the trait / level / gender line shown on the card front.
+  // Falls back to an em-dash if no identity fields are populated yet
+  // (e.g. snapshots written before the plugin was upgraded).
+  function roleLine(k) {
+    const parts = [];
+    if (k.trait) parts.push(escape(String(k.trait).toUpperCase()));
+    if (typeof k.experienceLevel === 'number') parts.push('LV ' + k.experienceLevel);
+    if (k.gender) {
+      const sym = k.gender === 'Male' ? '♂'
+                : k.gender === 'Female' ? '♀'
+                : '';
+      if (sym) parts.push(sym);
+    }
+    return parts.length ? parts.join(' • ') : '—';
+  }
+
   // -------------------- header polling --------------------
   async function pollHealth() {
     try {
@@ -459,6 +648,7 @@
             <img alt="${escape(k.name)}" src="${portraitUrlFor(k.name)}">
           </div>
           <div class="front-name">${escape(k.name)}</div>
+          <div class="front-role">${roleLine(k)}</div>
           <div class="front-sub">last: ${escape(lastEvt)}</div>
           <div class="front-footer">
             <span class="stat">EVENTS <span class="v">${k.eventCount ?? 0}</span></span>
@@ -521,8 +711,14 @@
           const open = v.toUt == null;
           const dur = open ? 'aboard' : fmtMissionDays((v.toUt - v.fromUt));
           const reason = v.reason ? ' · ' + v.reason : '';
-          const pid = (v.vesselPid || '').slice(0, 8);
-          return `<div>· ${escape(pid)} — ${dur}${escape(reason)}</div>`;
+          // Prefer the human-readable vessel name (set by JournalStore from
+          // event payloads or the protoVessels enrichment pass on
+          // SwitchSave). Fall back to a truncated pid when the snapshot
+          // has no name yet.
+          const label = v.vesselName
+            ? escape(v.vesselName)
+            : `<span class="pid">${escape((v.vesselPid || '').slice(0, 8))}</span>`;
+          return `<div>· ${label} — ${dur}${escape(reason)}</div>`;
         }).join('')
       : '<div>no flight history</div>';
 
@@ -542,6 +738,9 @@
       </div>
       <div class="back-name">${escape(k.name)}</div>
       <div class="back-stats">
+        <span class="k">Job</span>                <span class="v">${escape(snap.trait || '—')}</span>
+        <span class="k">Level</span>              <span class="v">${typeof snap.experienceLevel === 'number' ? 'LV ' + snap.experienceLevel : '—'}</span>
+        <span class="k">Gender</span>             <span class="v">${escape(snap.gender || '—')}</span>
         <span class="k">Vessels served</span>     <span class="v">${vesselCount}</span>
         <span class="k">Mission days</span>       <span class="v">${fmtMissionDays(totalSecs)}</span>
         <span class="k">Total events</span>       <span class="v">${snap.eventCount ?? 0}</span>
@@ -562,35 +761,253 @@
     `;
   }
 
-  // -------------------- load / reload --------------------
-  function showOnly(which) {
-    $('grid').style.display = which === 'grid' ? 'grid' : 'none';
-    $('placeholder').style.display = which === 'empty' ? 'block' : 'none';
-    $('error').style.display = which === 'error' ? 'block' : 'none';
+  // -------------------- filter + grouping state --------------------
+  // Two filter axes (type / status) + a grouping mode. Each axis is a Set of
+  // selected values; '__all' means "no filter applied for this axis". We
+  // persist the state in localStorage so reloads keep the user's view.
+  const FILTER_KEY = 'kspevh.career.filters.v1';
+  const ACTIVE_PRESET = {
+    type: new Set(['Crew']),
+    status: new Set(['Available', 'Assigned']),
+    grouping: 'vessel',
+  };
+  let filterState = loadFilterState();
+  let allKerbals = [];
+
+  function loadFilterState() {
+    try {
+      const raw = localStorage.getItem(FILTER_KEY);
+      if (!raw) return clonePreset(ACTIVE_PRESET);
+      const parsed = JSON.parse(raw);
+      return {
+        type: new Set(parsed.type || ['Crew']),
+        status: new Set(parsed.status || ['Available', 'Assigned']),
+        grouping: parsed.grouping || 'vessel',
+      };
+    } catch {
+      return clonePreset(ACTIVE_PRESET);
+    }
+  }
+  function clonePreset(preset) {
+    return {
+      type: new Set(preset.type),
+      status: new Set(preset.status),
+      grouping: preset.grouping,
+    };
+  }
+  function saveFilterState() {
+    try {
+      localStorage.setItem(FILTER_KEY, JSON.stringify({
+        type: [...filterState.type],
+        status: [...filterState.status],
+        grouping: filterState.grouping,
+      }));
+    } catch { /* localStorage may be unavailable; non-fatal */ }
   }
 
-  async function load() {
-    snapshotCache.clear();
+  // -------------------- filter / group / sort logic --------------------
+  function isAllSelected(axis) {
+    return filterState[axis].has('__all') || filterState[axis].size === 0;
+  }
+  function matchesFilters(k) {
+    if (!isAllSelected('type')) {
+      if (!k.type || !filterState.type.has(k.type)) return false;
+    }
+    if (!isAllSelected('status')) {
+      if (!k.rosterStatus || !filterState.status.has(k.rosterStatus)) return false;
+    }
+    return true;
+  }
+
+  function groupKerbals(list, mode) {
+    // Single flat group when grouping is disabled.
+    if (mode === 'none') {
+      return [{ key: '__flat', label: null, kerbals: list }];
+    }
+
+    const groups = new Map();
+    const ksc = [];
+
+    for (const k of list) {
+      if (!k.currentVesselPid) {
+        // Available kerbals at KSC, KIA, MIA - no current vessel.
+        ksc.push(k);
+        continue;
+      }
+      let key, label, sublabel;
+      if (mode === 'vessel') {
+        key = k.currentVesselPid;
+        label = k.currentVesselName || k.currentVesselPid.slice(0, 8);
+        sublabel = formatVesselLocation(k.currentSituation, k.currentBody, k.biomeDisplay || k.biome);
+      } else { // 'body'
+        key = k.currentBody || '__unknown_body';
+        label = k.currentBody || 'Unknown body';
+        sublabel = '';
+      }
+      if (!groups.has(key)) {
+        groups.set(key, { key, label, sublabel, kerbals: [] });
+      }
+      groups.get(key).kerbals.push(k);
+    }
+
+    // Sort: vessel mode by label asc; body mode by Kerbin first then alpha.
+    const out = [...groups.values()];
+    if (mode === 'vessel') {
+      out.sort((a, b) => a.label.localeCompare(b.label));
+    } else {
+      const bodyOrder = (n) => n === 'Kerbin' ? 0 : n === 'Mun' ? 1 : n === 'Minmus' ? 2 : 99;
+      out.sort((a, b) => {
+        const da = bodyOrder(a.label), db = bodyOrder(b.label);
+        return da !== db ? da - db : a.label.localeCompare(b.label);
+      });
+    }
+
+    if (ksc.length) {
+      out.push({
+        key: '__ksc',
+        label: 'Kerbal Space Center',
+        sublabel: 'On standby',
+        kerbals: ksc,
+        ksc: true,
+      });
+    }
+    return out;
+  }
+
+  // -------------------- render --------------------
+  function showOnly(which) {
+    const states = ['grid', 'empty', 'empty-filter', 'error'];
+    const map = { 'grid': 'grid', 'empty': 'placeholder', 'empty-filter': 'empty-filter', 'error': 'error' };
+    states.forEach(s => {
+      const el = $(map[s]);
+      if (!el) return;
+      if (s === 'grid') el.style.display = (which === s) ? '' : 'none';
+      else el.style.display = (which === s) ? 'block' : 'none';
+    });
+  }
+
+  function render() {
+    if (!allKerbals.length) {
+      showOnly('empty');
+      $('s-count').textContent = '0';
+      return;
+    }
+    const filtered = allKerbals.filter(matchesFilters);
+    $('s-count').textContent = (filtered.length === allKerbals.length)
+      ? String(allKerbals.length)
+      : `${filtered.length} / ${allKerbals.length}`;
+
+    if (!filtered.length) {
+      showOnly('empty-filter');
+      return;
+    }
+
     showOnly('grid');
     const grid = $('grid');
     grid.innerHTML = '';
+    const grouped = filterState.grouping !== 'none';
+    grid.classList.toggle('grouped', grouped);
 
+    if (!grouped) {
+      // Flat layout - cards as direct children of #grid (the original layout
+      // before group sections existed). No section wrapper, so the outer
+      // .grid acts as the actual card grid container.
+      filtered.forEach((k, i) => grid.appendChild(renderCard(k, i)));
+      return;
+    }
+
+    const groups = groupKerbals(filtered, filterState.grouping);
+    let cardIdx = 0;
+    groups.forEach(g => {
+      const sec = document.createElement('section');
+      sec.className = 'group-section' + (g.ksc ? ' ksc' : '');
+
+      if (g.label !== null) {
+        const header = document.createElement('div');
+        header.className = 'group-header';
+        const labelHtml = `<span class="group-label">${escape(g.label)}</span>`;
+        const subHtml = g.sublabel ? `<span class="group-sublabel">${escape(g.sublabel)}</span>` : '';
+        const countHtml = `<span class="group-count">${g.kerbals.length} kerbal${g.kerbals.length === 1 ? '' : 's'}</span>`;
+        header.innerHTML = labelHtml + subHtml + countHtml;
+        sec.appendChild(header);
+      }
+
+      const inner = document.createElement('div');
+      inner.className = 'grid';
+      g.kerbals.forEach(k => {
+        inner.appendChild(renderCard(k, cardIdx++));
+      });
+      sec.appendChild(inner);
+      grid.appendChild(sec);
+    });
+  }
+
+  // -------------------- chip wiring --------------------
+  function refreshChipStates() {
+    document.querySelectorAll('.chip[data-filter]').forEach(chip => {
+      const axis = chip.dataset.filter;
+      const value = chip.dataset.value;
+      const set = filterState[axis];
+      const allOn = isAllSelected(axis);
+      const isActive = (value === '__all') ? allOn : (!allOn && set.has(value));
+      chip.classList.toggle('active', isActive);
+    });
+    document.querySelectorAll('.chip[data-grouping]').forEach(chip => {
+      chip.classList.toggle('active', chip.dataset.grouping === filterState.grouping);
+    });
+  }
+
+  function bindChips() {
+    document.querySelectorAll('.chip[data-filter]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        const axis = chip.dataset.filter;
+        const value = chip.dataset.value;
+        const set = filterState[axis];
+        if (value === '__all') {
+          // ALL is exclusive - clear other selections in this axis.
+          set.clear();
+          set.add('__all');
+        } else {
+          set.delete('__all');
+          if (set.has(value)) set.delete(value);
+          else set.add(value);
+          // If all individual values got deselected, fall back to ALL.
+          if (set.size === 0) set.add('__all');
+        }
+        saveFilterState();
+        refreshChipStates();
+        render();
+      });
+    });
+    document.querySelectorAll('.chip[data-grouping]').forEach(chip => {
+      chip.addEventListener('click', () => {
+        filterState.grouping = chip.dataset.grouping;
+        saveFilterState();
+        refreshChipStates();
+        render();
+      });
+    });
+    $('preset-active').addEventListener('click', () => {
+      filterState = clonePreset(ACTIVE_PRESET);
+      saveFilterState();
+      refreshChipStates();
+      render();
+    });
+  }
+
+  // -------------------- load / reload --------------------
+  async function load() {
+    snapshotCache.clear();
     try {
       const r = await fetch('/kerbals.json', { cache: 'no-store' });
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      const list = await r.json();
-      $('s-count').textContent = list.length;
-
-      if (!list.length) {
-        showOnly('empty');
-        return;
-      }
-
-      list.forEach((k, i) => grid.appendChild(renderCard(k, i)));
+      allKerbals = await r.json();
     } catch (e) {
       $('error-msg').textContent = e.message;
       showOnly('error');
+      return;
     }
+    render();
   }
 
   // -------------------- controls --------------------
@@ -598,6 +1015,8 @@
   $('flip-all').addEventListener('click', () => {
     document.querySelectorAll('.card').forEach((c) => c.classList.toggle('flipped'));
   });
+  bindChips();
+  refreshChipStates();
 
   // -------------------- boot --------------------
   pollHealth();

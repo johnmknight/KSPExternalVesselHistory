@@ -220,6 +220,11 @@ namespace KSPEVH.History
     public class VesselServedEntry
     {
         public string vesselPid;
+        /// <summary>Vessel display name at the time the entry was opened.
+        /// Populated by JournalStore.OpenVesselServed from the live game state
+        /// and backfilled by the SwitchSave enrichment pass. Lets consumers
+        /// label "served on" entries with "JEBE-1 PROBE" instead of "a21d8007".</summary>
+        public string vesselName;
         public double fromUt;
         /// <summary>UT when the kerbal left. Null = currently aboard.</summary>
         public double? toUt;

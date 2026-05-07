@@ -178,6 +178,15 @@ namespace KSPEVH.History
                 }
                 _currentBranch = idx.currentBranch;
 
+                // One-shot enrichment: backfill trait/experienceLevel/gender on
+                // every existing kerbal snapshot from the live roster, and
+                // vesselName on every existing vessel snapshot from the live
+                // protoVessels list. Without these, identity fields would only
+                // appear after each entity got touched by a fresh in-game event.
+                // Pure rewrite-from-game-state, no game-state change.
+                EnrichKerbalSnapshotsFromRoster();
+                EnrichVesselSnapshotsFromGameState();
+
                 Debug.Log(
                     $"{KSPEVHPlugin.LogPrefix} Switched to save '{_currentSave}' " +
                     $"(currentBranch={_currentBranch})");
@@ -186,6 +195,310 @@ namespace KSPEVH.History
             {
                 Debug.LogError(
                     $"{KSPEVHPlugin.LogPrefix} SwitchSave('{saveFolder}') failed: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// One-shot enrichment pass: walk every kerbal snapshot file in the
+        /// active save and rewrite trait / experienceLevel / gender from the
+        /// live KSP roster. Lets identity fields backfill on saves whose
+        /// snapshots predate the enrichment (or simply haven't seen a fresh
+        /// event since the plugin was upgraded). Cheap - one roster lookup
+        /// plus a JSON rewrite per snapshot file. A bad/corrupt snapshot
+        /// only skips itself; the pass keeps going.
+        /// </summary>
+        private void EnrichKerbalSnapshotsFromRoster()
+        {
+            if (string.IsNullOrEmpty(_currentSave)) return;
+            string dir = KerbalsDir;
+            if (dir == null || !Directory.Exists(dir)) return;
+
+            int touched = 0, skipped = 0, missing = 0;
+            foreach (var path in Directory.EnumerateFiles(dir, "*.json"))
+            {
+                try
+                {
+                    string json = File.ReadAllText(path);
+                    var snap = JsonAdapter.FromDict<KerbalSnapshot>(Json.Deserialize(json) as Dictionary<string, object>);
+                    if (snap == null || string.IsNullOrEmpty(snap.name)) { skipped++; continue; }
+
+                    bool changed = false;
+
+                    var pcm = TryGetRosterMember(snap.name);
+                    if (pcm != null)
+                    {
+                        snap.trait = pcm.trait;
+                        snap.experienceLevel = pcm.experienceLevel;
+                        snap.gender = pcm.gender.ToString();
+                        snap.type = pcm.type.ToString();
+                        snap.rosterStatus = pcm.rosterStatus.ToString();
+                        changed = true;
+                    }
+
+                    // Live position - rewrite even if pcm wasn't found, since
+                    // we want to clear stale "currentVesselXxx" on kerbals
+                    // who left their previous ship between sessions.
+                    var pos = TryGetKerbalLivePosition(snap.name);
+                    if (snap.currentVesselPid != pos?.VesselPid
+                        || snap.currentVesselName != pos?.VesselName
+                        || snap.currentBody != pos?.BodyName
+                        || snap.currentSituation != pos?.Situation)
+                    {
+                        snap.currentVesselPid = pos?.VesselPid;
+                        snap.currentVesselName = pos?.VesselName;
+                        snap.currentBody = pos?.BodyName;
+                        snap.currentSituation = pos?.Situation;
+                        changed = true;
+                    }
+
+                    // Geo enrichment - if the kerbal is currently on a loaded
+                    // vessel, copy biome/lat/lon/altitude from that vessel's
+                    // live state. Off-vessel kerbals keep whatever was last
+                    // recorded, which is fine for posterity.
+                    if (!string.IsNullOrEmpty(pos?.VesselPid) && FlightGlobals.Vessels != null)
+                    {
+                        Vessel liveVessel = null;
+                        try
+                        {
+                            foreach (var v in FlightGlobals.Vessels)
+                            {
+                                if (v != null && v.id.ToString() == pos.VesselPid)
+                                { liveVessel = v; break; }
+                            }
+                        }
+                        catch { /* best-effort */ }
+                        if (liveVessel != null)
+                        {
+                            EventEnrichment.EnrichKerbalSnapshotGeoFromVessel(snap, liveVessel);
+                            changed = true;
+                        }
+                    }
+
+                    // Backfill missing vesselsServed[].vesselName for any
+                    // entry that was opened before the field existed. We only
+                    // fill, never overwrite, so historical names captured at
+                    // mission time stay accurate even if the vessel was later
+                    // renamed.
+                    if (snap.vesselsServed != null)
+                    {
+                        foreach (var v in snap.vesselsServed)
+                        {
+                            if (v == null) continue;
+                            if (!string.IsNullOrEmpty(v.vesselName)) continue;
+                            var resolved = TryGetVesselNameByPid(v.vesselPid);
+                            if (!string.IsNullOrEmpty(resolved))
+                            {
+                                v.vesselName = resolved;
+                                changed = true;
+                            }
+                        }
+                    }
+
+                    if (!changed)
+                    {
+                        // Kerbal not in current roster AND no vesselsServed
+                        // entries needed backfill. Leave snapshot alone.
+                        missing++;
+                        continue;
+                    }
+
+                    File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+                    touched++;
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning(
+                        $"{KSPEVHPlugin.LogPrefix} EnrichKerbalSnapshotsFromRoster: " +
+                        $"skipped '{path}' ({ex.GetType().Name}: {ex.Message})");
+                    skipped++;
+                }
+            }
+
+            if (touched > 0 || skipped > 0 || missing > 0)
+            {
+                Debug.Log(
+                    $"{KSPEVHPlugin.LogPrefix} EnrichKerbalSnapshotsFromRoster: " +
+                    $"touched={touched}, missing-in-roster={missing}, " +
+                    $"skipped={skipped} (save='{_currentSave}')");
+            }
+        }
+
+        /// <summary>
+        /// One-shot enrichment pass for vessels: walk every vessel snapshot
+        /// file in the active save and rewrite vesselName from the live
+        /// <c>HighLogic.CurrentGame.flightState.protoVessels</c> list.
+        /// Match key is persistentId (UInt32), with vesselID (Guid) as a
+        /// fallback for any snapshot whose persistentId is zero (older
+        /// captures). Snapshots whose vessel can't be found in protoVessels
+        /// (recovered, destroyed, never observed) keep whatever vesselName
+        /// they already had.
+        /// </summary>
+        private void EnrichVesselSnapshotsFromGameState()
+        {
+            if (string.IsNullOrEmpty(_currentSave)) return;
+            string dir = VesselsDir;
+            if (dir == null || !Directory.Exists(dir)) return;
+
+            // Build pid/persistentId -> (name, body) lookup tables once.
+            // protoVessels is the authoritative list (includes loaded +
+            // unloaded). For active flights also fold in FlightGlobals.Vessels
+            // because mid-session that's the freshest source.
+            var nameByPersistentId = new Dictionary<uint, string>();
+            var nameByPid = new Dictionary<string, string>();
+            var bodyByPersistentId = new Dictionary<uint, string>();
+            var bodyByPid = new Dictionary<string, string>();
+            try
+            {
+                var game = HighLogic.CurrentGame;
+                if (game?.flightState?.protoVessels != null)
+                {
+                    foreach (var pv in game.flightState.protoVessels)
+                    {
+                        if (pv == null || string.IsNullOrEmpty(pv.vesselName)) continue;
+                        var pid = pv.vesselID.ToString();
+                        if (pv.persistentId != 0) nameByPersistentId[pv.persistentId] = pv.vesselName;
+                        if (!string.IsNullOrEmpty(pid)) nameByPid[pid] = pv.vesselName;
+
+                        // Body lookup via the orbit snapshot's reference body.
+                        try
+                        {
+                            if (pv.orbitSnapShot != null
+                                && FlightGlobals.Bodies != null
+                                && pv.orbitSnapShot.ReferenceBodyIndex >= 0
+                                && pv.orbitSnapShot.ReferenceBodyIndex < FlightGlobals.Bodies.Count)
+                            {
+                                var body = FlightGlobals.Bodies[pv.orbitSnapShot.ReferenceBodyIndex]?.bodyName;
+                                if (!string.IsNullOrEmpty(body))
+                                {
+                                    if (pv.persistentId != 0) bodyByPersistentId[pv.persistentId] = body;
+                                    if (!string.IsNullOrEmpty(pid)) bodyByPid[pid] = body;
+                                }
+                            }
+                        }
+                        catch { /* body lookup is best-effort */ }
+                    }
+                }
+                if (FlightGlobals.Vessels != null)
+                {
+                    foreach (var v in FlightGlobals.Vessels)
+                    {
+                        if (v == null || string.IsNullOrEmpty(v.vesselName)) continue;
+                        var pid = v.id.ToString();
+                        if (v.persistentId != 0) nameByPersistentId[v.persistentId] = v.vesselName;
+                        if (!string.IsNullOrEmpty(pid)) nameByPid[pid] = v.vesselName;
+
+                        // Loaded vessel exposes mainBody directly - more
+                        // current than the orbit snapshot post-SOI-change.
+                        var body = v.mainBody?.bodyName;
+                        if (!string.IsNullOrEmpty(body))
+                        {
+                            if (v.persistentId != 0) bodyByPersistentId[v.persistentId] = body;
+                            if (!string.IsNullOrEmpty(pid)) bodyByPid[pid] = body;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning(
+                    $"{KSPEVHPlugin.LogPrefix} EnrichVesselSnapshotsFromGameState: " +
+                    $"failed to build name index ({ex.GetType().Name}: {ex.Message})");
+                return;
+            }
+
+            int touched = 0, skipped = 0;
+            foreach (var path in Directory.EnumerateFiles(dir, "*.json"))
+            {
+                try
+                {
+                    string json = File.ReadAllText(path);
+                    var snap = JsonAdapter.FromDict<VesselSnapshot>(Json.Deserialize(json) as Dictionary<string, object>);
+                    if (snap == null) { skipped++; continue; }
+
+                    string resolvedName = null;
+                    string resolvedBody = null;
+                    if (snap.vesselPersistentId != 0)
+                    {
+                        nameByPersistentId.TryGetValue(snap.vesselPersistentId, out resolvedName);
+                        bodyByPersistentId.TryGetValue(snap.vesselPersistentId, out resolvedBody);
+                    }
+                    if (resolvedName == null && !string.IsNullOrEmpty(snap.vesselPid))
+                        nameByPid.TryGetValue(snap.vesselPid, out resolvedName);
+                    if (resolvedBody == null && !string.IsNullOrEmpty(snap.vesselPid))
+                        bodyByPid.TryGetValue(snap.vesselPid, out resolvedBody);
+
+                    bool changed = false;
+
+                    // Name: prefer live match, fall back to legacy data["name"]
+                    // for snapshots written before the top-level field existed.
+                    if (!string.IsNullOrEmpty(resolvedName))
+                    {
+                        if (snap.vesselName != resolvedName)
+                        {
+                            snap.vesselName = resolvedName;
+                            changed = true;
+                        }
+                    }
+                    else if (string.IsNullOrEmpty(snap.vesselName)
+                             && snap.data != null
+                             && snap.data.TryGetValue("name", out var raw)
+                             && raw is string s
+                             && !string.IsNullOrEmpty(s))
+                    {
+                        snap.vesselName = s;
+                        changed = true;
+                    }
+
+                    // Body: only write if we resolved one. Don't blank a
+                    // previously-known body just because the vessel isn't
+                    // currently in the live game state.
+                    if (!string.IsNullOrEmpty(resolvedBody) && snap.currentBody != resolvedBody)
+                    {
+                        snap.currentBody = resolvedBody;
+                        changed = true;
+                    }
+
+                    // Full live-state enrichment when the vessel IS in the
+                    // current game state - covers biome/lat/lon/orbit/state.
+                    Vessel liveVessel = null;
+                    try
+                    {
+                        if (FlightGlobals.Vessels != null)
+                        {
+                            foreach (var v in FlightGlobals.Vessels)
+                            {
+                                if (v == null) continue;
+                                if ((snap.vesselPersistentId != 0 && v.persistentId == snap.vesselPersistentId)
+                                    || (!string.IsNullOrEmpty(snap.vesselPid) && v.id.ToString() == snap.vesselPid))
+                                { liveVessel = v; break; }
+                            }
+                        }
+                    }
+                    catch { /* live-vessel scan is best-effort */ }
+                    if (liveVessel != null)
+                    {
+                        EventEnrichment.EnrichVesselSnapshotFromLive(snap, liveVessel, EnrichmentFlags.All);
+                        changed = true;
+                    }
+
+                    if (!changed) { skipped++; continue; }
+                    File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+                    touched++;
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning(
+                        $"{KSPEVHPlugin.LogPrefix} EnrichVesselSnapshotsFromGameState: " +
+                        $"skipped '{path}' ({ex.GetType().Name}: {ex.Message})");
+                    skipped++;
+                }
+            }
+
+            if (touched > 0 || skipped > 0)
+            {
+                Debug.Log(
+                    $"{KSPEVHPlugin.LogPrefix} EnrichVesselSnapshotsFromGameState: " +
+                    $"touched={touched}, skipped={skipped} (save='{_currentSave}')");
             }
         }
 
@@ -391,9 +704,14 @@ namespace KSPEVH.History
                     string json = File.ReadAllText(path);
                     var snap = JsonAdapter.FromDict<VesselSnapshot>(Json.Deserialize(json) as Dictionary<string, object>);
                     if (snap == null) continue;
-                    string name = null;
-                    if (snap.data != null && snap.data.TryGetValue("name", out var n))
-                        name = n?.ToString();
+                    // Prefer the durable top-level vesselName (persists across
+                    // events that don't carry a name). Fall back to the legacy
+                    // data["name"] for snapshots written before the field
+                    // existed - the SwitchSave enrichment pass will fix those
+                    // up the next time the save loads.
+                    string name = !string.IsNullOrEmpty(snap.vesselName)
+                        ? snap.vesselName
+                        : (snap.data != null && snap.data.TryGetValue("name", out var n) ? n?.ToString() : null);
                     list.Add(new VesselSummary
                     {
                         vesselPid = snap.vesselPid,
@@ -435,6 +753,20 @@ namespace KSPEVH.History
                         lastEventTs = snap.lastEventTs,
                         lastVesselPid = snap.lastVesselPid,
                         eventCount = CountEventLines(JsonlPathForKerbalIn(saveFolder ?? _currentSave, snap.name)),
+                        trait = snap.trait,
+                        experienceLevel = snap.experienceLevel,
+                        gender = snap.gender,
+                        type = snap.type,
+                        rosterStatus = snap.rosterStatus,
+                        currentVesselPid = snap.currentVesselPid,
+                        currentVesselName = snap.currentVesselName,
+                        currentBody = snap.currentBody,
+                        currentSituation = snap.currentSituation,
+                        biome = snap.biome,
+                        biomeDisplay = snap.biomeDisplay,
+                        latitude = snap.latitude,
+                        longitude = snap.longitude,
+                        altitude = snap.altitude,
                     });
                 }
                 catch (Exception ex)
@@ -667,6 +999,24 @@ namespace KSPEVH.History
             snap.branchAtLastEvent = entry.branch;
             if (snap.crewHistory == null) snap.crewHistory = new List<CrewHistoryEntry>();
 
+            // Vessel name enrichment: prefer the name on this event's payload
+            // (EventTracker writes it for observe / launch / situation_changed
+            // / soi_changed). For events that don't carry a name, retain the
+            // previously-recorded value rather than blanking it - so a
+            // staging or recovery event doesn't wipe the name we already had.
+            if (entry.data != null
+                && entry.data.TryGetValue("name", out var rawName)
+                && rawName is string s
+                && !string.IsNullOrEmpty(s))
+            {
+                snap.vesselName = s;
+            }
+
+            // Promote enrichment fields (biome, lat/lon, mass, orbit, etc) from
+            // the event payload into typed top-level fields on the snapshot.
+            // Helper preserves prior values when the event doesn't carry a key.
+            EventEnrichment.CopyEnrichmentToVesselSnapshot(snap, entry.data);
+
             File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
         }
 
@@ -687,7 +1037,160 @@ namespace KSPEVH.History
             snap.branchAtLastEvent = entry.branch;
             if (snap.vesselsServed == null) snap.vesselsServed = new List<VesselServedEntry>();
 
+            // Identity enrichment: pull trait / experienceLevel / gender / type
+            // / rosterStatus from the live KSP roster if we can resolve this
+            // kerbal. Lookup is name-keyed because that's the correlation key
+            // the journal stream already uses. Failures (no game loaded,
+            // kerbal not in roster) are silent - the snapshot just keeps
+            // whatever values it had previously, or null/0 for never-seen
+            // kerbals.
+            var pcm = TryGetRosterMember(name);
+            if (pcm != null)
+            {
+                snap.trait = pcm.trait;
+                snap.experienceLevel = pcm.experienceLevel;
+                snap.gender = pcm.gender.ToString();
+                snap.type = pcm.type.ToString();
+                snap.rosterStatus = pcm.rosterStatus.ToString();
+            }
+
+            // Live-position enrichment: figure out which vessel (if any) this
+            // kerbal is currently aboard, what body that vessel orbits, and
+            // its situation (LANDED / ORBITING / FLYING / etc). We blank the
+            // fields when the kerbal isn't on a vessel right now (Available
+            // status sitting at KSC, Dead/Missing) so consumers can distinguish
+            // "currently flying" from "in standby".
+            var pos = TryGetKerbalLivePosition(name);
+            snap.currentVesselPid = pos?.VesselPid;
+            snap.currentVesselName = pos?.VesselName;
+            snap.currentBody = pos?.BodyName;
+            snap.currentSituation = pos?.Situation;
+
+            // Geo enrichment from the event payload. If the event carried
+            // biome/lat/lon/altitude (vessel events do, kerbal-only transitions
+            // typically don't), promote into typed fields. Kerbals not on a
+            // vessel keep whatever was last observed - preserve-on-absent.
+            EventEnrichment.CopyEnrichmentToKerbalSnapshot(snap, entry.data);
+
             File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        /// <summary>
+        /// Tuple-like POCO for the live-position lookup. Stays inside this
+        /// class because no consumer outside JournalStore needs it.
+        /// </summary>
+        private class LivePosition
+        {
+            public string VesselPid;
+            public string VesselName;
+            public string BodyName;
+            public string Situation;
+        }
+
+        /// <summary>
+        /// Best-effort lookup of which vessel a named kerbal is currently
+        /// aboard, plus that vessel's body. Walks loaded vessels first
+        /// (FlightGlobals.Vessels) then proto-vessels for anything unloaded.
+        /// Returns null if the kerbal isn't on any vessel right now (KSC
+        /// standby, dead, missing). Pure read-only against game state.
+        /// </summary>
+        private static LivePosition TryGetKerbalLivePosition(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            try
+            {
+                if (FlightGlobals.Vessels != null)
+                {
+                    foreach (var v in FlightGlobals.Vessels)
+                    {
+                        if (v == null) continue;
+                        var crew = v.GetVesselCrew();
+                        if (crew == null) continue;
+                        for (int i = 0; i < crew.Count; i++)
+                        {
+                            if (crew[i] != null && crew[i].name == name)
+                            {
+                                return new LivePosition
+                                {
+                                    VesselPid = v.id.ToString(),
+                                    VesselName = v.vesselName,
+                                    BodyName = v.mainBody != null ? v.mainBody.bodyName : null,
+                                    Situation = v.situation.ToString(),
+                                };
+                            }
+                        }
+                    }
+                }
+                var game = HighLogic.CurrentGame;
+                if (game?.flightState?.protoVessels != null)
+                {
+                    foreach (var pv in game.flightState.protoVessels)
+                    {
+                        if (pv == null) continue;
+                        var crew = pv.GetVesselCrew();
+                        if (crew == null) continue;
+                        for (int i = 0; i < crew.Count; i++)
+                        {
+                            if (crew[i] != null && crew[i].name == name)
+                            {
+                                // protoVessel doesn't expose mainBody directly,
+                                // but orbitSnapShot.ReferenceBodyIndex maps to
+                                // FlightGlobals.Bodies.
+                                string body = null;
+                                try
+                                {
+                                    if (pv.orbitSnapShot != null
+                                        && FlightGlobals.Bodies != null
+                                        && pv.orbitSnapShot.ReferenceBodyIndex >= 0
+                                        && pv.orbitSnapShot.ReferenceBodyIndex < FlightGlobals.Bodies.Count)
+                                    {
+                                        body = FlightGlobals.Bodies[pv.orbitSnapShot.ReferenceBodyIndex]?.bodyName;
+                                    }
+                                }
+                                catch { /* body lookup is best-effort */ }
+                                return new LivePosition
+                                {
+                                    VesselPid = pv.vesselID.ToString(),
+                                    VesselName = pv.vesselName,
+                                    BodyName = body,
+                                    Situation = pv.situation.ToString(),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Scene transitions, null roster, etc. - return null and let
+                // the next write/enrichment cycle pick it up.
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Best-effort lookup of a kerbal in the active game's roster by name.
+        /// Returns null if no game is loaded, the roster is empty, or the name
+        /// doesn't resolve. Used to enrich KerbalSnapshot with current trait /
+        /// experienceLevel / gender at write time without coupling the event
+        /// stream to live game state.
+        /// </summary>
+        private static ProtoCrewMember TryGetRosterMember(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            try
+            {
+                var game = HighLogic.CurrentGame;
+                if (game == null || game.CrewRoster == null) return null;
+                if (!game.CrewRoster.Exists(name)) return null;
+                return game.CrewRoster[name];
+            }
+            catch
+            {
+                // Anything funky in the roster (transitioning save, scene
+                // teardown, etc.) - silently fall back to no enrichment.
+                return null;
+            }
         }
 
         // Maintain crewHistory + vesselsServed on transition events.
@@ -822,13 +1325,58 @@ namespace KSPEVH.History
             if (snap.vesselsServed == null) snap.vesselsServed = new List<VesselServedEntry>();
             foreach (var v in snap.vesselsServed)
                 if (v.vesselPid == pid && v.toUt == null) return;
+
+            // Resolve the vessel's display name from the live game state at
+            // the moment we open the entry. Stored on the entry itself so
+            // future renames don't retroactively rewrite history (each
+            // mission keeps the name the vessel had during that mission).
+            string vesselName = TryGetVesselNameByPid(pid);
+
             snap.vesselsServed.Add(new VesselServedEntry
             {
                 vesselPid = pid,
+                vesselName = vesselName,
                 fromUt = ut,
                 toUt = null,
             });
             File.WriteAllText(path, Json.Serialize(JsonAdapter.ToSerializable(snap)));
+        }
+
+        /// <summary>
+        /// Best-effort lookup of a vessel's display name by pid (Vessel.id GUID
+        /// as string). Walks FlightGlobals.Vessels first (covers loaded
+        /// vessels), then HighLogic.CurrentGame.flightState.protoVessels for
+        /// unloaded ones. Returns null if no match.
+        /// </summary>
+        private static string TryGetVesselNameByPid(string pid)
+        {
+            if (string.IsNullOrEmpty(pid)) return null;
+            try
+            {
+                if (FlightGlobals.Vessels != null)
+                {
+                    foreach (var v in FlightGlobals.Vessels)
+                    {
+                        if (v == null || string.IsNullOrEmpty(v.vesselName)) continue;
+                        if (v.id.ToString() == pid) return v.vesselName;
+                    }
+                }
+                var game = HighLogic.CurrentGame;
+                if (game?.flightState?.protoVessels != null)
+                {
+                    foreach (var pv in game.flightState.protoVessels)
+                    {
+                        if (pv == null || string.IsNullOrEmpty(pv.vesselName)) continue;
+                        if (pv.vesselID.ToString() == pid) return pv.vesselName;
+                    }
+                }
+            }
+            catch
+            {
+                // Scene transition, null roster, etc. - fall through to null
+                // and let the enrichment pass backfill later.
+            }
+            return null;
         }
 
         private void CloseVesselServed(string name, string pid, double ut, string reason)
@@ -1017,6 +1565,65 @@ namespace KSPEVH.History
         {
             public string vesselPid;
             public uint vesselPersistentId;
+
+            /// <summary>Most recently observed vessel name. Populated from
+            /// event payloads (EventTracker writes <c>data["name"]</c> on
+            /// observe / launch / situation_changed / soi_changed) and
+            /// backfilled from <c>HighLogic.CurrentGame.flightState.protoVessels</c>
+            /// during the SwitchSave enrichment pass. Lets consumers display
+            /// "JEBE-1 PROBE" instead of "a21d8007".</summary>
+            public string vesselName;
+
+            /// <summary>Celestial body the vessel is currently around
+            /// ("Kerbin", "Mun", "Duna", etc). Populated by the SwitchSave
+            /// enrichment pass from <c>vessel.mainBody.bodyName</c> (loaded)
+            /// or <c>orbitSnapShot.ReferenceBodyIndex</c> (unloaded). Lets
+            /// the career page group kerbals by which body their vessel is
+            /// at without a per-vessel HTTP fetch.</summary>
+            public string currentBody;
+
+            // ---- Promoted enrichment fields ---------------------------------
+            // Same fields the EventEnrichment helper writes into event payloads
+            // (entry.data["biome"], entry.data["mass"], etc) lifted to typed
+            // top-level fields on the snapshot so they're queryable directly via
+            // /vessel/<pid> instead of having to fish around in the latest
+            // event's data dict. Copied from entry.data on each snapshot write
+            // (preserve-on-absent: events that don't carry a key keep the prior
+            // snapshot value, never blanking it). Also written by the SwitchSave
+            // enrichment pass from live game state.
+            //
+            // Numeric fields are nullable so consumers can distinguish "field
+            // never observed for this vessel" from "field observed and 0".
+            // The full per-event timeline still lives in the JSONL log; these
+            // are the latest-known values for at-a-glance queries.
+
+            // Geo
+            public string biome;
+            public string biomeDisplay;
+            public double? latitude;
+            public double? longitude;
+            public double? altitude;
+
+            // Motion
+            public double? surfaceSpeed;
+            public double? orbitalSpeed;
+            public double? verticalSpeed;
+
+            // Orbit
+            public double? apoapsis;
+            public double? periapsis;
+            public double? inclination;
+            public double? eccentricity;
+            public double? period;
+
+            // State
+            public double? mass;
+            public int? currentStage;
+            public double? liquidFuel;
+            public double? oxidizer;
+            public double? electricCharge;
+            public double? monoPropellant;
+
             public double lastEventUt;
             public string lastEventType;
             public string lastEventTs;
@@ -1050,6 +1657,64 @@ namespace KSPEVH.History
 
             /// <summary>Every vessel this kerbal has been on. Mirrors VesselSnapshot.crewHistory.</summary>
             public List<VesselServedEntry> vesselsServed = new List<VesselServedEntry>();
+
+            // ---- identity / progression / current-state fields (KSP 1.12.5) --
+            // Demonstrates the kind of per-kerbal enrichment any consumer can do
+            // by joining the journal stream against the live ProtoCrewMember
+            // roster + active vessel list. Populated at WriteKerbalSnapshot
+            // time from HighLogic.CurrentGame.CrewRoster[name] plus a vessel
+            // scan; null/0/empty if the kerbal can't be resolved (e.g. running
+            // outside a loaded game, posthumous entries, etc.).
+            //
+            // Identity / progression:
+            // - trait:           "Pilot" / "Engineer" / "Scientist" / "Tourist"
+            // - experienceLevel: 0-5 (the stars). Always 0 in Sandbox, meaningful
+            //                    in Career and Science play modes.
+            // - gender:          "Male" / "Female". Stable across a kerbal's life.
+            //
+            // Roster classification:
+            // - type:            KerbalType enum as string - "Crew" / "Tourist" /
+            //                    "Applicant" / "Unowned". Determines what role
+            //                    the kerbal plays in the player's roster.
+            // - rosterStatus:    RosterStatus enum as string - "Available" /
+            //                    "Assigned" / "Dead" / "Missing". What they're
+            //                    doing right now.
+            //
+            // Live position (only meaningful when rosterStatus == Assigned):
+            // - currentVesselPid:  pid of the vessel they're currently aboard.
+            // - currentVesselName: that vessel's display name at lookup time.
+            // - currentBody:       celestial body the vessel is around
+            //                      ("Kerbin" / "Mun" / "Duna" / etc.).
+            // - currentSituation:  Vessel.Situations enum as string -
+            //                      "LANDED" / "SPLASHED" / "PRELAUNCH" /
+            //                      "FLYING" / "SUB_ORBITAL" / "ORBITING" /
+            //                      "ESCAPING" / "DOCKED". Combined with
+            //                      currentBody this lets consumers render
+            //                      precise locations like "In orbit around
+            //                      Duna" or "Landed on Mun".
+            //
+            // Together these enable consumer-side filtering ("show me only
+            // hired crew that's currently flying") and grouping ("group by
+            // vessel" / "group by body") without per-kerbal API calls.
+            public string trait;
+            public int experienceLevel;
+            public string gender;
+            public string type;
+            public string rosterStatus;
+            public string currentVesselPid;
+            public string currentVesselName;
+            public string currentBody;
+            public string currentSituation;
+
+            // Geo enrichment - where the kerbal is right now. Populated when
+            // they're aboard a vessel; null when at KSC / dead / missing.
+            // biome gives consumers enough context to render "Landed in Mun
+            // Highlands" instead of just "Landed on Mun".
+            public string biome;
+            public string biomeDisplay;
+            public double? latitude;
+            public double? longitude;
+            public double? altitude;
         }
 
         [Serializable]
@@ -1086,6 +1751,24 @@ namespace KSPEVH.History
             public string lastEventTs;
             public string lastVesselPid;
             public int eventCount;
+
+            // Identity / classification / live-position fields mirrored from
+            // KerbalSnapshot so /kerbals.json consumers (e.g. the career page
+            // card grid) can filter and group without per-kerbal API calls.
+            public string trait;
+            public int experienceLevel;
+            public string gender;
+            public string type;
+            public string rosterStatus;
+            public string currentVesselPid;
+            public string currentVesselName;
+            public string currentBody;
+            public string currentSituation;
+            public string biome;
+            public string biomeDisplay;
+            public double? latitude;
+            public double? longitude;
+            public double? altitude;
         }
 
         [Serializable]
